@@ -8,6 +8,7 @@
 // Phones: the word list becomes a one-row strip above the study bar, cards and panels become bottom sheets.
 import { createTeacher } from './teacher.js';
 import * as VOCAB_MODULE from '../vocab.js';
+import { parseTranscript, SAMPLE_TRANSCRIPT } from '../transcript.js';
 
 const APP_NAME = ['Gaga', 'World'];
 const STORE_KEY = 'gaga-world:settings:v1';
@@ -241,11 +242,13 @@ export function createUI(opts = {}) {
   host.append(chrome);
 
   const teacher = createTeacher({ engine, scripts });
+  const isTranscript = (s) => s?.kind === 'transcript';
+  const builtIn = () => scripts.filter((s) => !isTranscript(s));
   let entered = false, hidden = false, openPanel = null, cardId = null;
   const insetState = { raf: 0, last: '', clock: 0 };
   let layersNow = [], layerMap = new Map();
   // The first word of the first class (float in the current vocabulary) gets the "start here" spot and plays on the landing screen.
-  const startId = (() => { for (const st of scripts[0]?.steps || []) { const k = Object.keys(st.set || {})[0]; if (k && vocab.some((v) => v.id === k)) return k; } return vocab[0]?.id; })();
+  const startId = (() => { for (const st of builtIn()[0]?.steps || []) { const k = Object.keys(st.set || {})[0]; if (k && vocab.some((v) => v.id === k)) return k; } return vocab[0]?.id; })();
   const startWord = vocab.find((v) => v.id === startId);
   const study = { speed: 1, paused: false, trails: false, view: null, mode: cameras?.mode || 'orbit' };
 
@@ -312,7 +315,7 @@ export function createUI(opts = {}) {
   // =================================================================================================
   // Entry: three ways in
   // =================================================================================================
-  const firstClass = scripts[0];
+  const firstClass = builtIn()[0];
   const studyWord = vocab.find((v) => v.region === 'center' && (v.tier || 1) === 1) || vocab[0];
   const pathBtn = (n, title, desc, onclick, cls = '') => el('button', { class: `path ${cls}`.trim(), type: 'button', onclick },
     el('span', { class: 'path-n', text: n }), el('span', { class: 'path-text' }, el('span', { class: 'path-title', text: title }), el('span', { class: 'path-desc', text: desc })), icon('arrow', 'path-arrow'));
@@ -320,6 +323,7 @@ export function createUI(opts = {}) {
     firstClass ? pathBtn('01', 'Start the guided class', `${firstClass.title}${firstClass.minutes ? `, ${firstClass.minutes} minutes` : ''}. Words arrive one by one and you watch them stack.`, () => begin('class'), 'is-primary') : null,
     pathBtn(firstClass ? '02' : '01', 'Explore the words', 'Add and release words yourself, at your own pace.', () => begin('explore')),
     studyWord ? pathBtn(firstClass ? '03' : '02', 'Study one word', `${studyWord.word}: ${studyWord.gloss.charAt(0).toLowerCase()}${studyWord.gloss.slice(1)}. Slowed down, with what to watch for.`, () => begin('study')) : null,
+    pathBtn(String((firstClass ? 1 : 0) + 1 + 1 + (studyWord ? 1 : 0)).padStart(2, '0'), 'Play a transcript', 'Paste a class transcript. The dancer performs its cues, and each take moves differently.', () => begin('transcript')),
   );
   const entry = el('section', { class: 'entry', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'entry-title' },
     el('div', { class: 'entry-wash' }),
@@ -329,7 +333,7 @@ export function createUI(opts = {}) {
       paths,
       el('p', { class: 'entry-meta' },
         el('button', { class: 'btn-text', type: 'button', 'data-tip': 'Where Gaga comes from and how a class differs from other dance classes.', onclick: () => showPanel('about') }, 'About Gaga'),
-        el('span', { text: `${vocab.length} words · ${scripts.length} guided ${scripts.length === 1 ? 'class' : 'classes'} · An independent study · Sound starts when you enter` })),
+        el('span', { text: `${vocab.length} words · ${builtIn().length} guided ${builtIn().length === 1 ? 'class' : 'classes'} · An independent study · Sound starts when you enter` })),
     ));
   host.append(entry);
 
@@ -350,6 +354,7 @@ export function createUI(opts = {}) {
   function begin(path) {
     enter();
     if (path === 'class' && firstClass) startClass(firstClass.id);
+    else if (path === 'transcript') setTimeout(() => showPanel('transcript'), reduced() ? 0 : 500);
     else if (path === 'study' && studyWord) {
       // Study one word on its own: let the landing float go.
       if (startId && startId !== studyWord.id) safe(() => engine?.setLayer?.(startId, 0));
@@ -473,12 +478,14 @@ export function createUI(opts = {}) {
   const trTime = el('span', { class: 'cap-time' });
   const trFill = el('span', { class: 'cap-fill' });
   const capState = el('span', { class: 'cap-state' });
+  const capTake = el('span', { class: 'cap-take' });
   const lesson = el('section', { class: 'lesson panel', 'aria-label': 'Class' },
     subs,
     el('div', { class: 'cap-bar', 'aria-hidden': 'true' }, trFill),
     el('div', { class: 'cap-foot' },
-      el('span', { class: 'cap-live', 'aria-hidden': 'true' }), trTitle, capState, trTime,
+      el('span', { class: 'cap-live', 'aria-hidden': 'true' }), trTitle, capTake, capState, trTime,
       el('span', { class: 'cap-btns' },
+        el('button', { class: 'btn-text cap-take-btn', type: 'button', 'data-tip': 'Same cues, a new answer. The dancer’s choices are re-rolled.', onclick: () => newTake() }, 'New take'),
         el('button', { class: 'btn-text', type: 'button', 'data-tip': 'Skip ahead to the next cue.', onclick: () => teacher.skip() }, 'Next cue'),
         el('button', { class: 'btn-text', type: 'button', 'data-tip': 'End the class. Your layers stay until you release them.', onclick: () => teacher.stop() }, 'End'))));
   chrome.append(lesson);
@@ -519,6 +526,8 @@ export function createUI(opts = {}) {
   teacher.on('start', ({ script }) => {
     subs.replaceChildren(); lastLine = null; classIds.clear();
     trTitle.textContent = script?.title || 'Class';
+    host.classList.toggle('is-transcript', isTranscript(script));
+    capTake.textContent = isTranscript(script) ? `Take ${app?.take ?? 1}` : '';
     host.classList.add('is-teaching');
     closePanels('classes');
     syncClassButton();
@@ -527,6 +536,7 @@ export function createUI(opts = {}) {
   teacher.on('end', ({ reason }) => {
     classIds.clear();
     if (reason === 'restart') return;
+    host.classList.remove('is-transcript');
     toast(reason === 'complete' ? 'The class is over. The body keeps moving; release the layers when you are ready.' : 'Class ended. Your layers stay until you release them.', 4200);
     setTimeout(() => { if (teacher.state === 'idle') { host.classList.remove('is-teaching'); queueInsets(); } }, reason === 'complete' ? 3500 : 200);
     syncClassButton();
@@ -553,14 +563,16 @@ export function createUI(opts = {}) {
     el('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
     el('p', { class: 'eyebrow ink', text: 'Choose a guided class' }),
     el('p', { class: 'pop-sub', text: 'Cues arrive over time and stack, the way a class unfolds. Add your own words whenever you like. To take a real class, find a certified teacher.' }),
-    el('div', { class: 'class-list' }, scripts.map((s) => {
+    el('div', { class: 'class-list' }, builtIn().map((s) => {
       const ids = [];
       for (const st of s.steps || []) for (const id of Object.keys(st.set || {})) if (!ids.includes(id)) ids.push(id);
       const names = ids.map((id) => byId.get(id)?.word || id);
       return el('button', { class: 'class-item', type: 'button', onclick: () => startClass(s.id) },
         el('span', { class: 'ci-title', text: s.title }), el('span', { class: 'ci-min', text: s.minutes ? `${s.minutes} min` : '' }),
         el('span', { class: 'ci-meta', text: names.length > 4 ? `${names.slice(0, 4).join(', ')} and ${names.length - 4} more` : names.join(', ') }), icon('arrow', 'ci-arrow'));
-    })));
+    }).concat(el('button', { class: 'class-item', type: 'button', onclick: () => showPanel('transcript') },
+      el('span', { class: 'ci-title', text: 'Play a transcript' }), el('span', { class: 'ci-min', text: 'Your text' }),
+      el('span', { class: 'ci-meta', text: 'Paste a class transcript and watch the dancer perform it.' }), icon('arrow', 'ci-arrow')))));
   chrome.append(classes);
   function startClass(id) {
     if (!entered) enter();
@@ -570,8 +582,82 @@ export function createUI(opts = {}) {
   }
   function onClassButton() {
     if (teacher.state !== 'idle') { teacher.stop(); return; }
-    if (scripts.length > 1) togglePanel('classes'); else if (scripts.length === 1) startClass(scripts[0].id);
+    togglePanel('classes');
   }
+
+  // =================================================================================================
+  // Play a transcript: paste a class transcript, read it, perform it
+  // =================================================================================================
+  const TR_KEY = 'gaga-world.transcript';
+  const trArea = el('textarea', { class: 'tr-text', rows: '7', spellcheck: 'false', 'aria-label': 'Class transcript', placeholder: 'Paste a class transcript. Timestamps like 1:23 and labels like Teacher: are optional.' });
+  const trPreview = el('div', { class: 'tr-preview', hidden: true });
+  let trResult = null, trSave = 0, trPlays = 0;
+  try { trArea.value = store.get(TR_KEY) || ''; } catch { /* ignore */ }
+  trArea.addEventListener('input', () => { clearTimeout(trSave); trSave = setTimeout(() => store.set(TR_KEY, trArea.value), 300); trPreview.hidden = true; trResult = null; });
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : many || `${one}s`}`;
+  const chipEl = (w) => {
+    const v = byId.get(w.id);
+    const act = w.action === 'release' ? 'release' : w.action === 'keep' ? 'keep' : 'set';
+    return el('span', { class: `tr-chip is-${act}`, 'data-tip': act === 'set' ? 'Added' : act === 'release' ? 'Released' : 'Still active' }, act === 'release' ? el('span', { class: 'tr-chip-mark', 'aria-hidden': 'true', text: '\u2212' }) : null, v?.word || w.id);
+  };
+  function readTranscript() {
+    const text = trArea.value;
+    store.set(TR_KEY, text);
+    if (!text.trim()) { trResult = null; trPreview.replaceChildren(el('p', { class: 'tr-warn', text: 'Paste some text first, or use the sample.' })); trPreview.hidden = false; return; }
+    let r;
+    try { r = parseTranscript(text, vocab); } catch (err) { r = null; trPreview.replaceChildren(el('p', { class: 'tr-warn', text: 'Could not read that text. Try a shorter piece.' })); trPreview.hidden = false; return; }
+    trResult = r;
+    const steps = r.script?.steps || [];
+    const mins = Math.max(1, Math.round((r.durationSec || 0) / 60));
+    const bits = [plural(r.kept ?? steps.length, 'cue'), `${plural(r.found?.length || 0, 'word')} found`];
+    bits.push(r.durationSec < 90 ? `about ${Math.max(1, Math.round(r.durationSec))} seconds` : `about ${plural(mins, 'minute')}`);
+    const rows = steps.map((st) => el('li', { class: 'tr-step' },
+      el('span', { class: 'tr-t', text: fmtTime(st.t) }),
+      el('span', { class: 'tr-body' }, el('span', { class: 'tr-say', text: st.say }),
+        st.words?.length ? el('span', { class: 'tr-chips' }, st.words.map(chipEl)) : null)));
+    trPreview.replaceChildren(
+      el('p', { class: 'tr-sum' }, bits.join(' \u00b7 '), el('span', { class: 'tr-timing', text: r.timed ? 'Timed from your timestamps' : 'Timing estimated' })),
+      steps.length ? el('ol', { class: 'tr-steps' }, rows) : null,
+      ...(r.warnings || []).map((w) => el('p', { class: 'tr-warn', text: w })),
+      el('div', { class: 'tr-actions' }, el('button', { class: 'btn btn-solid', type: 'button', disabled: steps.length ? null : true, onclick: playTranscript }, 'Play')));
+    trPreview.hidden = false;
+    trPreview.querySelector('.tr-steps')?.scrollTo?.(0, 0);
+  }
+  function playTranscript() {
+    const script = trResult?.script;
+    if (!script?.steps?.length) return;
+    const i = scripts.findIndex((s) => s.id === 'transcript');
+    if (i >= 0) scripts[i] = script; else scripts.push(script);
+    closePanels('transcript');
+    // Each play after the first is a new take; every take starts from a clean body so only the transcript's cues act.
+    if (trPlays++) safe(() => app?.newTake?.());
+    safe(() => engine?.releaseAll?.());
+    if (!entered) enter();
+    if (study.paused) setPaused(false);
+    teacher.start('transcript');
+    toast(`Take ${app?.take ?? 1}. Cues appear as captions.`, 2600);
+  }
+  function newTake() {
+    if (teacher.state === 'idle' || !host.classList.contains('is-transcript')) return;
+    const res = safe(() => app?.newTake?.());
+    safe(() => engine?.releaseAll?.());
+    if (study.paused) setPaused(false);
+    teacher.start('transcript');
+    capTake.textContent = `Take ${res?.take ?? app?.take ?? ''}`.trim();
+    toast(`Take ${res?.take ?? app?.take ?? ''}: same cues, a new answer.`, 2200);
+  }
+  const transcriptPop = el('div', { class: 'pop transcript', role: 'dialog', 'aria-label': 'Play a transcript', tabindex: '-1' },
+    el('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
+    el('div', { class: 'pop-head' }, el('p', { class: 'eyebrow ink', text: 'Play a transcript' }),
+      el('button', { class: 'btn-icon', type: 'button', 'aria-label': 'Close', onclick: () => closePanels('transcript') }, icon('close'))),
+    el('p', { class: 'pop-sub', text: 'The dancer performs the cues it finds, one after another. Each take of the same transcript moves differently.' }),
+    trArea,
+    el('div', { class: 'tr-actions' },
+      el('button', { class: 'btn btn-line', type: 'button', onclick: () => { trArea.value = SAMPLE_TRANSCRIPT; store.set(TR_KEY, trArea.value); trPreview.hidden = true; trResult = null; } }, 'Use a sample'),
+      el('button', { class: 'btn btn-solid', type: 'button', onclick: readTranscript }, 'Read it')),
+    trPreview,
+    el('p', { class: 'tr-privacy', text: 'Stays in this browser. Nothing is uploaded.' }));
+  chrome.append(transcriptPop);
 
   // =================================================================================================
   // Right column: the word list (a one-row strip on phones)
@@ -1117,7 +1203,7 @@ export function createUI(opts = {}) {
   // =================================================================================================
   // Panels: one at a time
   // =================================================================================================
-  const panels = { card, settings: settingsPop, classes, about, help, views: viewsPop };
+  const panels = { card, settings: settingsPop, classes, transcript: transcriptPop, about, help, views: viewsPop };
   for (const p of Object.values(panels)) p.inert = true;
   function showPanel(name) {
     if (openPanel && openPanel !== name) { panels[openPanel].classList.remove('is-open'); panels[openPanel].inert = true; }
@@ -1153,7 +1239,7 @@ export function createUI(opts = {}) {
   document.addEventListener('pointerdown', (e) => {
     if (!openPanel || ['card', 'about', 'help'].includes(openPanel)) return;
     if (panels[openPanel].contains(e.target)) return;
-    if ((openPanel === 'settings' && setBtn.contains(e.target)) || (openPanel === 'classes' && classBtn.contains(e.target)) || (openPanel === 'views' && viewBtn.contains(e.target))) return;
+    if ((openPanel === 'settings' && setBtn.contains(e.target)) || ((openPanel === 'classes' || openPanel === 'transcript') && classBtn.contains(e.target)) || (openPanel === 'views' && viewBtn.contains(e.target))) return;
     closePanels();
   }, true);
 
@@ -1199,7 +1285,7 @@ export function createUI(opts = {}) {
           case 'v': cycleView(); break;
           case 'r': if (!app) return; setTrails(!study.trails); toast(study.trails ? 'Trails on' : 'Trails off', 1200); break;
           case 't':
-            if (teacher.state === 'idle') { if (scripts.length > 1) togglePanel('classes'); else if (scripts.length) startClass(scripts[0].id); }
+            if (teacher.state === 'idle') { togglePanel('classes'); }
             else if (app) { setPaused(!study.paused); toast(study.paused ? 'Class paused' : 'Class resumed', 1300); }
             else teacher.toggle();
             break;
@@ -1263,7 +1349,7 @@ export function createUI(opts = {}) {
       ins.left = left + 16;
       const side = openPanel === 'card' ? card : rail;
       let rightEdge = R(side).left;
-      if (openPanel === 'settings' || openPanel === 'classes' || openPanel === 'views') rightEdge = Math.min(rightEdge, R(panels[openPanel]).left);
+      if (openPanel === 'settings' || openPanel === 'classes' || openPanel === 'transcript' || openPanel === 'views') rightEdge = Math.min(rightEdge, R(panels[openPanel]).left);
       ins.right = W - rightEdge + 16;
       let edge = R(studybar).top;
       if (legend.classList.contains('is-on')) edge = Math.min(edge, R(legend).top);

@@ -59,7 +59,9 @@ async function boot() {
   // Training controls. Speed and pause apply to dancer time only (engine, flesh, trails), never to camera or UI.
   let mapForced = false, stepBudget = 0;
   const app = {
-    speed: 1, paused: false, trails: false,
+    speed: 1, paused: false, trails: false, take: 1,
+    // Same cues, new choices: re-seed the soloist (seed 7 is take 1). Seeds follow from the take number, so takes repeat.
+    newTake() { this.take += 1; const seed = 7 + this.take * 104729 % 99991; engine.setSeed(soloId, seed); return { take: this.take, seed }; },
     setSpeed(x) { this.speed = [0.25, 0.5, 1].includes(x) ? x : 1; },
     setPaused(p) { this.paused = !!p; },
     step() { this.paused = true; stepBudget += STEP; },

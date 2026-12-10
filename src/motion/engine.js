@@ -97,9 +97,10 @@ export function createEngine(THREE, { vocab } = {}) {
 
   // ------------------------------------------------------------------ performers
   function addPerformer(figure, { seed = 1, role = 'soloist', variation = 0.5 } = {}) {
-    const rng = makeRng(seed * 7919 + 13);
+    // rng reads through rngSrc so setSeed can swap the stream for every holder of rng at once
+    const rngSrc = { g: makeRng(seed * 7919 + 13) }, rng = () => rngSrc.g();
     const P = {
-      id: nextId++, figure, seed, role, variation: clamp(variation, 0, 1), rng, ns: (seed * 7919) % 100000,
+      id: nextId++, figure, seed, role, variation: clamp(variation, 0, 1), rng, rngSrc, ns: (seed * 7919) % 100000,
       T: new Float32Array(NCH), X: Float32Array.from(BASE), V: new Float32Array(NCH), ACC: new Float32Array(NCH),
       C: Float32Array.from(BASE), Cprev: Float32Array.from(BASE), omega: new Float32Array(NCH), zeta: new Float32Array(NCH),
       ts: rng() * 100, tf: rng() * 100, dt: 0, dts: 0, dtf: 0, breathPh: rng() * TAU, breath: 0,
@@ -141,6 +142,15 @@ export function createEngine(THREE, { vocab } = {}) {
     return P.id;
   }
   function removePerformer(id) { performers.delete(id); }
+  // A new take: future random choices (postures, steps, timings, limb and shape preferences) come from a new seed.
+  // Noise offsets, oscillator rates and the current pose stay, so nothing jumps; the change shows as new choices.
+  function setSeed(id, seed) {
+    const P = performers.get(id); if (!P) return;
+    P.seed = seed; P.rngSrc.g = makeRng(seed * 7919 + 13);
+    const r = P.rng(); P.prefLimb = r < 0.38 ? 0 : r < 0.76 ? 1 : r < 0.88 ? 2 : 3;
+    P.bias = ['upright', 'low', 'high', 'open'][Math.floor(P.rng() * 4)];
+    P.shakeVariant = ['patFront', 'halfFold', 'toesArmUp', 'armsOut'][Math.floor(P.rng() * 4)];
+  }
 
   // ------------------------------------------------------------------ layers
   function emit(ev) { const arr = listeners[ev]; if (!arr) return; const data = getLayers(); for (const cb of arr) { try { cb(data); } catch (e) { console.error(e); } } }
@@ -904,5 +914,5 @@ export function createEngine(THREE, { vocab } = {}) {
     return { comD: P.comD, gate: P.gate, com: P.com, balCorr: P.balCorr, fn: P.fn, fx: P.fx, fz: P.fz, crel: P.crel, C: P.C, T: P.T, arms: P.arms.map(a => a.name), zombieHits: P.zombieHits || 0, own: P.shape.own, feet: P.st.feet, plants: P.feet, ballW: P.ballW, heelW: P.heelW, airborne: P.airborne, stepping: P.stepping, shape: P.shape.name, shapeAmt: P.shapeAmt, peelGate: P.peelGate, reqPeel: P.reqPeel, collide: P.collide, reachDrop: P.reachDrop, lv: P.lv, bias: P.bias, tempo: P.tempo };
   }
 
-  return { addPerformer, removePerformer, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, debug };
+  return { addPerformer, removePerformer, setSeed, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, debug };
 }
