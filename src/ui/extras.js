@@ -317,8 +317,19 @@ export function createExtras(c) {
     el('div', { class: 'photo-frame' }, photoImg),
     el('div', { class: 'photo-actions' }, saveLink, photoShare.node));
   x.photoSheet = photoSheet;
-  let photoUrl = null, photoBusy = false;
-  const dropPhoto = () => { if (photoUrl) { URL.revokeObjectURL(photoUrl); photoUrl = null; } photoImg.removeAttribute('src'); saveLink.removeAttribute('href'); };
+  let photoUrl = null, photoBusy = false, photoBlob = null;
+  // Inside the Claude artifact viewer a plain download link does nothing; its downloads capability saves instead.
+  // Elsewhere (GitHub Pages) window.claude is absent and the link downloads as usual.
+  let viewerDownloads = null;
+  try { window.claude?.use?.('downloads')?.then((d) => { viewerDownloads = d || null; }, () => {}); } catch { /* not in the viewer */ }
+  saveLink.addEventListener('click', (e) => {
+    if (!viewerDownloads || !photoBlob) return;
+    e.preventDefault();
+    viewerDownloads.save({ filename: saveLink.download || 'gaga-world.png', data: photoBlob }).then(
+      () => toast('Image saved.', 1800),
+      (err) => { if (err?.code !== 'declined') toast('This view cannot save files. Open the page in a browser to keep the image.', 3600); });
+  });
+  const dropPhoto = () => { photoBlob = null; if (photoUrl) { URL.revokeObjectURL(photoUrl); photoUrl = null; } photoImg.removeAttribute('src'); saveLink.removeAttribute('href'); };
   x.takePhoto = async () => {
     if (photoBusy) return;
     photoBusy = true;
@@ -329,7 +340,7 @@ export function createExtras(c) {
       host.classList.remove('is-capturing');
       flash.classList.remove('is-on'); void flash.offsetWidth; flash.classList.add('is-on');
       dropPhoto();
-      photoUrl = URL.createObjectURL(blob);
+      photoUrl = URL.createObjectURL(blob); photoBlob = blob;
       const d = new Date();
       saveLink.href = photoUrl;
       saveLink.download = `gaga-world-${app.location}-${pad2(d.getHours())}${pad2(d.getMinutes())}.png`;
