@@ -82,6 +82,8 @@ const FAMILY = {
   open: ['armsOut', 'armsMid', 'brush', 'ready', 'sideBend'],
 };
 
+const LEVEL_HIGH = ['vUp', 'oneArmUp', 'toesArmUp', 'grooveV', 'reachDiag']; // the level dial's high shapes (an arched back is left out: it moves the weight behind the heels)
+
 // Build a delta vector (shape minus base) for a shape, mirrored or not, with per-arm variation.
 function writeArm(out, s, a, rnd, var_) {
   if (!a) return;
@@ -157,9 +159,17 @@ export function pickShape(P, prefs) {
   // match the size of the posture to the drive of the active words
   const dr = P.shapeDrive || 0;
   for (let i = 0; i < W.length; i++) { const d = (SIZE[SHAPE_NAMES[i]] - dr) / 0.32; W[i] *= 0.05 + Math.exp(-d * d); }
-  // shapes that send an arm overhead need an intensity near full
-  const hi = 0.04 + 0.96 * sstep((dr - 0.5) / 0.35);
+  // shapes that send an arm overhead need an intensity near full (or the level dial set high)
+  const lvl = P.dlv || 0;
+  const hi = Math.max(0.04 + 0.96 * sstep((dr - 0.5) / 0.35), 0.6 * Math.max(0, lvl));
   for (const n of HIGH_SHAPES) W[SHAPE_INDEX[n]] *= hi;
+  // level dial: low favours the low shapes, high the lifted ones
+  if (lvl !== 0) {
+    const lo = Math.max(0, -lvl), up = Math.max(0, lvl);
+    for (const n of FAMILY.low) W[SHAPE_INDEX[n]] *= 1 + 2.5 * lo - 0.7 * up;
+    for (const n of LEVEL_HIGH) W[SHAPE_INDEX[n]] *= 1 + (n === 'vUp' ? 0.8 : 2) * up - 0.85 * lo;
+    W[SHAPE_INDEX.archBack] *= 1 - 0.6 * up;
+  }
   // no immediate repeat
   W[SHAPE_INDEX[P.shape.name]] *= 0.15;
   let sumW = 0; for (let i = 0; i < W.length; i++) sumW += W[i];
@@ -242,7 +252,8 @@ function pickArm(P, s, prefs) {
     if (n === other.name) w *= 0.04;                      // the arms never share a posture
     if (p.fwd && op.fwd) w = 0;                           // never both forward of the chest
     if (op.high) w *= p.low ? 1.7 : p.high ? 0.35 : 1;    // one up, the other low or curving
-    if (p.high) w *= 0.04 + 0.96 * sstep((dr - 0.5) / 0.35); // overhead only when the intensity is near full
+    if (p.high) w *= Math.max(0.04 + 0.96 * sstep((dr - 0.5) / 0.35), 0.6 * Math.max(0, P.dlv || 0)); // overhead only when the intensity is near full (or level high)
+    if (P.dlv) { const lv = P.dlv; if (p.low) w *= 1 + 1.5 * Math.max(0, -lv); if (p.high) w *= 1 - 0.95 * Math.max(0, -lv); }
     if (n === me.name) w *= 0.2;
     if (me.forceLow && !p.low) w = 0;
     W[i] = w;

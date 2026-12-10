@@ -34,6 +34,16 @@ export function createAudio() {
   const target = { energy: 0, groove: 0, shake: 0, thick: 0, float: 0, time: 0 };
   let applyClock = 0;
 
+  // Place ambience: 'room' (default), 'hall', 'open', 'sea'. Shares of the two reverbs, a pad darkening, and one noise bed.
+  const AMB = {
+    room: { room: 1, hall: 0, dark: 1, bed: null },
+    hall: { room: 0.1, hall: 1, dark: 0.8, bed: null },
+    open: { room: 0.3, hall: 0, dark: 1.05, bed: 'wind' },
+    sea: { room: 0.55, hall: 0, dark: 0.92, bed: 'sea' },
+  };
+  let ambience = 'room';
+  let bed = null, bedStopT = 0;
+
   // Sequencer state.
   let next16 = 0;
   let step = 0;
@@ -84,7 +94,9 @@ export function createAudio() {
 
     n.music = ctx.createGain(); n.music.gain.value = 0.9; n.music.connect(n.master);
 
+    n.reverbIn = ctx.createGain();
     n.reverb = ctx.createConvolver(); n.reverb.buffer = impulse(4.8, 2.6);
+    n.reverbIn.connect(n.reverb);
     n.wet = ctx.createGain(); n.wet.gain.value = 0.42;
     n.reverb.connect(n.wet); n.wet.connect(n.music);
 
@@ -92,7 +104,7 @@ export function createAudio() {
     n.padFilter = ctx.createBiquadFilter(); n.padFilter.type = 'lowpass'; n.padFilter.frequency.value = 520; n.padFilter.Q.value = 0.5;
     n.padGain = ctx.createGain(); n.padGain.gain.value = 0.55;
     n.padFilter.connect(n.padGain); n.padGain.connect(n.music);
-    n.padSend = ctx.createGain(); n.padSend.gain.value = 0.55; n.padGain.connect(n.padSend); n.padSend.connect(n.reverb);
+    n.padSend = ctx.createGain(); n.padSend.gain.value = 0.55; n.padGain.connect(n.padSend); n.padSend.connect(n.reverbIn);
     n.drift = ctx.createOscillator(); n.drift.frequency.value = 0.043;
     n.driftAmt = ctx.createGain(); n.driftAmt.gain.value = 140;
     n.drift.connect(n.driftAmt); n.driftAmt.connect(n.padFilter.frequency); n.drift.start();
@@ -105,18 +117,18 @@ export function createAudio() {
     n.delayOut = ctx.createGain(); n.delayOut.gain.value = 0.35;
     n.pluck.connect(n.delay); n.delay.connect(n.fbTone); n.fbTone.connect(n.fb); n.fb.connect(n.delay);
     n.fbTone.connect(n.delayOut); n.delayOut.connect(n.music);
-    n.pluckSend = ctx.createGain(); n.pluckSend.gain.value = 0.5; n.pluck.connect(n.pluckSend); n.pluckSend.connect(n.reverb);
+    n.pluckSend = ctx.createGain(); n.pluckSend.gain.value = 0.5; n.pluck.connect(n.pluckSend); n.pluckSend.connect(n.reverbIn);
 
     // Rhythm: thump + brush + fine shake ticks.
     n.rhythm = ctx.createGain(); n.rhythm.gain.value = 0.9; n.rhythm.connect(n.music);
-    n.rhythmSend = ctx.createGain(); n.rhythmSend.gain.value = 0.18; n.rhythm.connect(n.rhythmSend); n.rhythmSend.connect(n.reverb);
+    n.rhythmSend = ctx.createGain(); n.rhythmSend.gain.value = 0.18; n.rhythm.connect(n.rhythmSend); n.rhythmSend.connect(n.reverbIn);
     n.noise = noiseBuffer(1.5);
 
     // Float: an airy pad of high sines that glide to the current chord.
     n.airHP = ctx.createBiquadFilter(); n.airHP.type = 'highpass'; n.airHP.frequency.value = 900;
     n.air = ctx.createGain(); n.air.gain.value = 0;
     n.airHP.connect(n.air); n.air.connect(n.music);
-    n.airSend = ctx.createGain(); n.airSend.gain.value = 1.1; n.air.connect(n.airSend); n.airSend.connect(n.reverb);
+    n.airSend = ctx.createGain(); n.airSend.gain.value = 1.1; n.air.connect(n.airSend); n.airSend.connect(n.reverbIn);
     n.airVoices = [0, 1, 2].map((i) => {
       const o = ctx.createOscillator(); o.type = i === 1 ? 'triangle' : 'sine';
       const g = ctx.createGain(); g.gain.value = 0.22;
@@ -131,6 +143,61 @@ export function createAudio() {
 
     nodes = n;
     return true;
+  }
+
+  // ---- ambience -----------------------------------------------------------------------------------
+
+  // The hall: a longer, darker tail on its own convolver, built the first time a place asks for it.
+  function ensureHall() {
+    const n = nodes;
+    if (n.hall) return;
+    n.hall = ctx.createConvolver(); n.hall.buffer = impulse(7.5, 1.9);
+    n.hallTone = ctx.createBiquadFilter(); n.hallTone.type = 'lowpass'; n.hallTone.frequency.value = 2600;
+    n.hallWet = ctx.createGain(); n.hallWet.gain.value = 0;
+    n.reverbIn.connect(n.hall); n.hall.connect(n.hallTone); n.hallTone.connect(n.hallWet); n.hallWet.connect(n.music);
+  }
+
+  // One looping noise buffer feeds either a wind bed (band-passed, slow gusts) or a sea bed (low surf with a slow swell).
+  function startBed(kind) {
+    if (bed && bed.kind === kind) { clearTimeout(bedStopT); bed.gain.gain.setTargetAtTime(bed.level, ctx.currentTime, 2); return; }
+    stopBed(true);
+    const t = ctx.currentTime;
+    const src = ctx.createBufferSource(); src.buffer = nodes.bedNoise || (nodes.bedNoise = noiseBuffer(5)); src.loop = true;
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    const lfos = [];
+    const lfo = (hz, amt, param) => { const o = ctx.createOscillator(); o.frequency.value = hz; const g = ctx.createGain(); g.gain.value = amt; o.connect(g); g.connect(param); o.start(t); lfos.push(o); };
+    let level;
+    if (kind === 'wind') {
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 480; bp.Q.value = 0.55;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1500;
+      src.connect(bp); bp.connect(lp); lp.connect(gain);
+      lfo(0.055, 170, bp.frequency); lfo(0.09, 0.012, gain.gain);
+      level = 0.032;
+    } else {
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700; lp.Q.value = 0.3;
+      const foam = ctx.createBiquadFilter(); foam.type = 'bandpass'; foam.frequency.value = 2600; foam.Q.value = 0.5;
+      const foamGain = ctx.createGain(); foamGain.gain.value = 0.16;
+      src.connect(lp); lp.connect(gain); src.connect(foam); foam.connect(foamGain); foamGain.connect(gain);
+      lfo(0.085, 0.018, gain.gain); lfo(0.085, 260, lp.frequency); // one swell, about 12 s, opens the surf and the foam together
+      level = 0.034;
+    }
+    gain.connect(nodes.master);
+    src.start(t, Math.random() * 4);
+    gain.gain.setTargetAtTime(level, t, 2.5);
+    bed = { kind, src, gain, lfos, level };
+  }
+  function stopBed(now) {
+    if (!bed) return;
+    const b = bed; bed = null;
+    b.gain.gain.cancelScheduledValues(ctx.currentTime);
+    b.gain.gain.setTargetAtTime(0, ctx.currentTime, now ? 0.15 : 1.4);
+    setTimeout(() => { try { b.src.stop(); for (const o of b.lfos) o.stop(); b.gain.disconnect(); } catch { /* already stopped */ } }, now ? 700 : 6000);
+  }
+  function applyAmbience() {
+    if (!ctx || !nodes) return;
+    const a = AMB[ambience] || AMB.room;
+    if (a.hall > 0) ensureHall();
+    if (a.bed) startBed(a.bed); else stopBed(false);
   }
 
   // ---- instruments --------------------------------------------------------------------------
@@ -295,9 +362,12 @@ export function createAudio() {
     const n = nodes;
     const now = ctx.currentTime;
     const cut = (420 + 2300 * Math.pow(lv.energy, 1.25)) * (1 - 0.55 * lv.thick);
-    n.padFilter.frequency.setTargetAtTime(Math.max(180, cut), now, 0.6);
+    const a = AMB[ambience] || AMB.room;
+    n.padFilter.frequency.setTargetAtTime(Math.max(180, cut * a.dark), now, 0.9);
     n.air.gain.setTargetAtTime(0.06 * lv.float, now, 0.8);
-    n.wet.gain.setTargetAtTime(0.42 + 0.18 * lv.float + 0.1 * lv.thick, now, 1.2);
+    const wet = 0.42 + 0.18 * lv.float + 0.1 * lv.thick;
+    n.wet.gain.setTargetAtTime(wet * a.room, now, 1.4);
+    if (n.hallWet) n.hallWet.gain.setTargetAtTime(wet * 1.25 * a.hall, now, 1.6);
     n.fbTone.frequency.setTargetAtTime(2200 * (1 - 0.5 * lv.thick), now, 0.8);
   }
 
@@ -334,6 +404,7 @@ export function createAudio() {
       next16 = ctx.currentTime + 0.1;
       nextChord(ctx.currentTime + 0.05);
       applyParams();
+      applyAmbience();
       if (enabled) rampMaster(volume, 4);
       timer = window.setInterval(schedule, 40);
       schedule();
@@ -350,6 +421,13 @@ export function createAudio() {
         rampMaster(0, 1.2);
         suspendT = setTimeout(() => { if (!enabled && ctx) ctx.suspend().catch(() => {}); }, 1500);
       }
+    },
+
+    get ambience() { return ambience; },
+    // 'room' | 'hall' | 'open' | 'sea'. Safe to call before the first gesture: it is applied when the sound starts.
+    setAmbience(name) {
+      ambience = AMB[name] ? name : 'room';
+      if (ctx && nodes) { try { applyAmbience(); applyParams(); } catch (err) { console.warn('[audio] ambience', err); } }
     },
 
     setVolume(v) {

@@ -48,11 +48,15 @@ const STUDY = {
 const DEG = Math.PI / 180;
 const REGION_SHOT = { center: ['pelvis'], pelvis: ['pelvis'], hands: ['hand'], arms: ['arms'], spine: ['spineBack', 'spineProfile'], feet: ['feet'], legs: ['full', 'feet'], flesh: ['flesh'], head: ['head', 'arms'] };
 
-export function createCameraRig(THREE, { camera, dom, studio } = {}) {
+export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) {
+  let studio = studioArg;
   const V3 = THREE.Vector3, Q = THREE.Quaternion;
-  const B = studio.bounds, CEIL = (studio.ceilingY ?? 5) - 0.25, MARGIN = 0.25;
+  let B = studio.bounds, CEIL = (studio.ceilingY ?? 5) - 0.25;
+  const MARGIN = 0.25;
   const spot = studio.soloistSpot ? studio.soloistSpot.clone() : new V3();
-  const baseFov = camera.fov;
+  const baseFov = camera.fov, baseFar = camera.far;
+  const applyFar = () => { const f = Math.max(baseFar, (studio && studio.farPlane) || 0); if (camera.far !== f) { camera.far = f; camera.updateProjectionMatrix(); } };
+  applyFar();
   const listeners = { mode: new Set() };
   const emit = (ev, v) => listeners[ev] && listeners[ev].forEach((cb) => { try { cb(v); } catch (e) { console.error(e); } });
 
@@ -579,6 +583,16 @@ export function createCameraRig(THREE, { camera, dom, studio } = {}) {
       if (small && d > 3.4) focusDist = 2.6; else if (d > 6) focusDist = 4.5;
     },
     on(ev, cb) { (listeners[ev] ||= new Set()).add(cb); return () => listeners[ev].delete(cb); },
+    // swap places: re-read bounds, ceiling, spots and obstacles (all read live), clamp the camera into the new room
+    setStudio(next) {
+      if (!next) return;
+      studio = next; applyFar(); B = studio.bounds; CEIL = (studio.ceilingY ?? 5) - 0.25;
+      if (studio.soloistSpot) spot.copy(studio.soloistSpot);
+      clampRoom(proxy.position, 0.3); clampRoom(out.pos, 0.18); clampRoom(want.pos, 0.18);
+      if (trans.active) { clampRoom(trans.pos, 0.18); }
+      if (mode === 'walk' && walk && walk.pos) { collide(walk.pos); }
+      camera.position.copy(out.pos); orbit.update(); camera.updateMatrixWorld();
+    },
     get director() { return dir.shot ? { kind: dir.shot.kind, bone: dir.shot.bone, t: dir.t, hold: dir.hold } : null; },
     orbit,
     dispose() {

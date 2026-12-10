@@ -6,6 +6,7 @@ import { n1, n2, n3, spow, clamp, smoothstep, smoother, burst, bump, cd2 } from 
 import { TR, PX, PY, PZ, A, L, ac, lc, STW, FYAW, REL, WS, GW, SG, NTR } from './rig.js';
 import { spreadSpine } from './shapes.js';
 import { LANDMARKS, BONE_BY_NAME } from '../skeleton.js';
+import { NN, NI, NEIGH, EDGE_T, DIST, KIND, SIDE, NODE_BONE, nodeApply, pulse } from './travel.js';
 
 const T3 = (i, k) => TR + 3 * i + k;      // trunk channel: i 0 pelvis .. 9 head; k 0 flex, 1 abd, 2 twist
 const TAU = Math.PI * 2;
@@ -413,9 +414,11 @@ Q.snake = {
     st.up += (upT - st.up) * Math.min(1, dts * 0.7);
     const d = 0.3; // seconds per spine segment; with the follower chain this makes about half a wavelength over the trunk
     let maxA = 0, crest = 4;
+    const eW = P.engW || 0, eK = P.engK || 0; // engines: the wave starts at the far engine and travels out both ways
     for (let i = 0; i <= 9; i++) {
       const dl = (k) => Math.min(k, 6) * d; // the neck and head ride on the follower chain from the chest
-      const aU = dl(i), aD = dl(9) - dl(i);
+      let aU = dl(i), aD = dl(9) - dl(i);
+      if (eW > 0) { const aO = Math.abs(dl(i) - dl(eK)); aU += (aO - aU) * eW; aD += (aO - aD) * eW; }
       const L_ = st.up * st.hist.read(aU, 0) + (1 - st.up) * st.hist.read(aD, 0);
       const S_ = st.up * st.hist.read(aU, 1) + (1 - st.up) * st.hist.read(aD, 1);
       const W_ = st.up * st.hist.read(aU, 2) + (1 - st.up) * st.hist.read(aD, 2);
@@ -785,13 +788,13 @@ Q.groove = {
   mod(P, v) { P.mods.weightShift *= 1 - 0.5 * v; P.mods.travel += 0.35 * v; },
   gen(P, v) {
     const st = P.q.groove, T = P.T, Ac = P.ACC, s0 = P.ns + 10000;
-    st.ph += TAU * P.grooveHz * P.dt;
+    st.ph += TAU * P.grooveHz * P.dtm;
     // syncopation: every few seconds one beat is skipped, doubled, or pushed late
-    st.syncT -= P.dt;
+    st.syncT -= P.dtm;
     if (st.syncT <= 0) { st.syncT = 3 + P.rng() * 6; st.sync = 1; st.syncKind = Math.floor(P.rng() * 3); }
     let am = 1, phOff = 0;
     if (st.sync > 0) {
-      st.sync -= P.dt * P.grooveHz * 0.8;
+      st.sync -= P.dtm * P.grooveHz * 0.8;
       const e = Math.sin(Math.PI * clamp(1 - st.sync, 0, 1));
       if (st.syncKind === 0) am = 1 - 0.7 * e; else if (st.syncKind === 1) phOff = 0; else phOff = -0.6 * e;
     }
@@ -838,7 +841,7 @@ Q.silly = {
   mod(P, v) { P.mods.gesture += 0.2 * v; P.mods.gestureHands += 0.2 * v; P.mods.loose += 0.2 * v; P.mods.travel += 0.3 * v; },
   gen(P, v) {
     const st = P.q.silly, rng = P.rng, Ac = P.ACC, T = P.T;
-    st.next -= P.dt * P.tempo;
+    st.next -= P.dtm * P.tempo;
     if (st.next <= 0 && posturePicking(P)) st.next = 0.1; // a quirk waits a moment while a posture change is starting
     if (st.next <= 0) {
       st.next = 0.8 + rng() * 1.4;
@@ -847,7 +850,7 @@ Q.silly = {
     }
     for (const e of st.ev) {
       if (!e.on) continue;
-      e.t += P.dt;
+      e.t += P.dtm;
       if (e.t > e.dur) { e.on = false; continue; }
       const env = smoothstep(0, 0.12, e.t) * (1 - smoothstep(e.dur - 0.3, e.dur, e.t)) * v * e.amp;
       const osc = Math.sin(TAU * e.f * e.t + e.ph), s = e.side;
@@ -906,7 +909,7 @@ Q.explosive = {
   mod(P, v) { P.mods.gesture *= 1 - 0.25 * v; P.mods.gestureHands *= 1 - 0.2 * v; },
   gen(P, v) {
     const st = P.q.explosive;
-    st.next -= P.dt;
+    st.next -= P.dtm;
     if (st.next <= 0) {
       // not while a posture change is starting: the burst waits a moment so it lands on a settled pose
       if (posturePicking(P)) { st.next = 0.1; st.late = (st.late || 0) + 0.1; }
@@ -979,7 +982,7 @@ Q.collapse = {
   init(P) { P.q.collapse = { next: 0.8 + P.rng() * 1.5, t: 9, kind: 0, drop: 0.3, hold: 0.15, rec: 1, amp: 0 }; },
   gen(P, v) {
     const st = P.q.collapse, Ac = P.ACC;
-    st.next -= P.dt;
+    st.next -= P.dtm;
     if (st.next <= 0 && st.t > st.drop + st.rec) { st.next = 2 + P.rng() * 2.2; st.t = 0; st.kind = Math.floor(P.rng() * 3); st.drop = 0.2 + P.rng() * 0.2; st.hold = 0.1 + P.rng() * 0.15; st.rec = (0.9 + P.rng() * 0.4) * P.mods.accentDecay; st.amp = v * (0.7 + 0.4 * P.rng()); }
     st.t += P.dt;
     const t = st.t; let k;
@@ -1092,7 +1095,7 @@ Q.grab = {
   },
   gen(P, v) {
     const st = P.q.grab, T = P.T, rng = P.rng;
-    st.t += P.dt;
+    st.t += P.dtm;
     if (st.t > st.dur) {
       st.t = 0; st.phase = (st.phase + 1) % 2;
       st.dur = st.phase === 0 ? 1 + rng() * 1 : 1.2 + rng() * 1.2;
@@ -1170,7 +1173,7 @@ Q.dolfi = {
     T[PY] += v * 0.02 * Math.sin(st.ph * 2 + 0.6); T[PZ] += v * 0.03 * Math.sin(st.ph + 0.3);
     for (let s = 0; s < 2; s++) { armAdd(T, s, A.UEL, v * 26 * Math.sin(st.ph - 0.9 + s * 0.8)); armAdd(T, s, A.UAZ, v * 26 * Math.sin(st.ph * 0.5 + s * 2)); armAdd(T, s, A.EF, v * 14 * Math.sin(st.ph + s)); legAdd(T, s, L.KNEE, v * 10 * Math.sin(st.ph + s * Math.PI)); }
     T[PY] -= 0.035 * v; legAdd(T, 0, L.KNEE, 4 * v); legAdd(T, 1, L.KNEE, 4 * v);
-    st.next -= P.dt;
+    st.next -= P.dtm;
     if (st.next <= 0) {
       st.next = 0.8 + rng() * 1.7;
       const e = firstFree(st.tw);
@@ -1198,7 +1201,7 @@ Q.hotfloor = {
     const st = P.q.hotfloor, Ac = P.ACC, T = P.T, rng = P.rng;
     T[REL] += 0.25 * v; T[PY] -= 0.01 * v;
     if (!st.on) {
-      st.wait -= P.dt;
+      st.wait -= P.dtm;
       if (st.wait <= 0 && !P.stepping) { st.on = true; st.t = 0; st.dur = 0.15 + rng() * 0.15; st.side = rng() < 0.82 ? 1 - st.side : st.side; st.h = (0.04 + rng() * 0.05) * v; }
     } else {
       st.t += P.dt;
@@ -1269,6 +1272,455 @@ Q.countdown = {
   glow(P, v, push) { const st = P.q.countdown; if (st.t < CD_LEN && st.t > 0) { const I = st.t / CD_LEN; push('spine03', 0, 0, 0.06, 0.15 + 0.25 * I, 0.5 + 0.5 * I); push('hand_L', 0, 0, 0, 0.06, I); push('hand_R', 0, 0, 0, 0.06, I); } },
 };
 
+// =========================================================================== wave 4 words
+// oba, rope, engines, weight, space, soft. Every random choice they make comes from P.rngW (their own stream), so adding
+// them leaves the choices of every other word exactly as they were.
+const ZS = () => ({ x1: 0, v1: 0, x2: 0, v2: 0 });
+const LATS = Int8Array.from({ length: NN }, (_, j) => (KIND[j] === 0 ? 0 : SIDE[j] ? -1 : 1));
+
+// ---- oba: something travels inside you. One ripple wanders through the body on a path it chooses as it goes (a hand, the
+// shoulder, across the back, down to the opposite hip, a knee). Each joint swells as it arrives and swings through as it
+// leaves, its neighbours carry a little of it (the stuff has thickness), and the weight goes with it.
+function obaNext(P, st) {
+  const cur = st.cur, prev = st.prev, nb = NEIGH[cur];
+  let tot = 0;
+  for (let i = 0; i < nb.length; i++) {
+    const n = nb[i]; let w = 1;
+    if (n === prev) w = nb.length === 1 ? 1 : 0;                     // never straight back, except from a free end
+    else if (cur <= 9 && n <= 9) {                                   // along the trunk: mostly keeps its direction
+      const up = prev >= 0 && prev <= 9 ? cur > prev : cur < 5;
+      w = (n > cur) === up ? 1.3 : 0.7;
+      if (cur === 6 && n === 7) w *= 0.6;                            // up the neck less often than down the spine or across
+    } else if (cur <= 9) {                                           // into a limb: prefers the other side of the body
+      w = st.fromSide >= 0 && SIDE[n] === st.fromSide ? 0.45 : 1;
+      if (cur === 0) w *= 1.2;
+    }
+    st.w4[i] = w; tot += w;
+  }
+  let x = P.rngW() * tot;
+  for (let i = 0; i < nb.length; i++) { x -= st.w4[i]; if (x <= 0) return nb[i]; }
+  return nb[nb.length - 1];
+}
+const OBA_G = [3.6, 2.4, 1.75, 1.6, 1.45, 1.9, 1.45, 1.4, 1.2]; // per node kind: the spine segments need more to show
+Q.oba = {
+  attack: 2.0, release: 2.4, shapeGain: 0.55,
+  shapes: { armsMid: 1.0, readyLow: 1.0, ready: 0.8, armsOut: 0.6, plie: 0.4, twist: 0.3 },
+  armPrefs: { floatLow: 1.2, curveLow: 0.8, floatSide: 0.7, hang: 0.6, backLow: 0.4 },
+  regions: { spine: 0.7, arms: 0.6, pelvis: 0.5, legs: 0.45, hands: 0.45, head: 0.4, center: 0.45, flesh: 0.3, feet: 0.2 },
+  tempo: () => 0.6,
+  init(P) {
+    const r = P.rngW, start = [NI.hand_L, NI.hand_R, NI.head, NI.foot_L, NI.foot_R][Math.floor(r() * 5)];
+    P.q.oba = { cur: start, prev: -1, nxt: NEIGH[start][0], u: 0, hop: 0.5, fromSide: -1, w4: new Float32Array(4), W: new Float32Array(NN), f: Array.from({ length: NN }, ZS) };
+  },
+  mod(P, v) { calmMods(P.mods, v, 0.55); P.mods.travel += 0.1 * v; },
+  gen(P, v) {
+    const st = P.q.oba, T = P.T, ts = P.ts, dts = P.dts, s0 = P.ns + 17000;
+    st.u += dts / st.hop;
+    for (let g = 0; g < 3 && st.u >= 1; g++) {
+      st.u -= 1;
+      if (KIND[st.cur] !== 0 && st.nxt <= 9) st.fromSide = SIDE[st.cur];
+      st.prev = st.cur; st.cur = st.nxt; st.nxt = obaNext(P, st);
+      st.hop = (0.3 + 2.1 * EDGE_T[st.cur * NN + st.nxt]) * (0.85 + 0.35 * P.rngW());
+    }
+    const W = st.W; W.fill(0);
+    const a = 1 - st.u, b = st.u, nc = NEIGH[st.cur], nn = NEIGH[st.nxt];
+    W[st.cur] += a; W[st.nxt] += b;
+    for (let i = 0; i < nc.length; i++) W[nc[i]] += 0.4 * a;
+    for (let i = 0; i < nn.length; i++) W[nn[i]] += 0.4 * b;
+    // the push it carries turns slowly (a unit direction, mostly a lift); the swing it leaves behind turns on its own
+    let da = n2(ts * 0.16, s0 + 1), db = 0.55 + 0.6 * n2(ts * 0.13, s0 + 2), dc = 0.8 * n2(ts * 0.11, s0 + 3);
+    const dm = 1 / Math.max(0.6, Math.hypot(da, db, dc)); da *= dm; db *= dm; dc *= dm;
+    const ea = n2(ts * 0.14, s0 + 4), eb = n2(ts * 0.12, s0 + 5), ec = n2(ts * 0.1, s0 + 6);
+    let carry = 0;
+    for (let j = 0; j < NN; j++) {
+      const f = st.f[j], e = cd2(f, Math.min(1.2, W[j]), 7, dts);
+      if (e < 1e-4 && Math.abs(f.v2) < 1e-3) continue;
+      const sw = 0.25 * f.v2, g = v * OBA_G[KIND[j]] * (j === 0 ? 0.6 : 1);
+      nodeApply(T, j, da * e + ea * sw, db * e + eb * sw, dc * e + ec * sw, g, P.mods.peelAllowed);
+      carry += e * LATS[j];
+    }
+    T[WS] += 0.6 * v * clamp(carry, -1, 1);
+    T[PY] -= 0.012 * v;
+  },
+  glow(P, v, push) {
+    const st = P.q.oba;
+    push(NODE_BONE[st.cur], 0, 0, 0, 0.07 + 0.02 * v, v, NODE_BONE[st.nxt], st.u);
+    if (st.prev >= 0) push(NODE_BONE[st.prev], 0, 0, 0, 0.05, v * 0.4 * (1 - st.u));
+  },
+};
+
+// ---- rope of the arms: both arms are one rope across the back. A wave leaves one hand, runs through the shoulders and
+// out of the other hand, which answers with a flick. Each hand feeds its own delay line; every joint on the rope reads
+// both at its distance from each hand, so waves can start from either side and pass each other.
+const ROPE = [NI.fing_L, NI.hand_L, NI.fore_L, NI.upper_L, NI.clav_L, NI.spine06, NI.clav_R, NI.upper_R, NI.fore_R, NI.hand_R, NI.fing_R];
+const ROPE_DL = ROPE.map(n => DIST[NI.hand_L * NN + n]), ROPE_DR = ROPE.map(n => DIST[NI.hand_R * NN + n]);
+const ROPE_SPAN = DIST[NI.hand_L * NN + NI.hand_R], ROPE_SPD = 1.25;
+Q.rope = {
+  attack: 1.8, release: 2.2, shapeGain: 0.45,
+  shapes: { armsOut: 1.4, armsMid: 0.7, ready: 0.8, readyLow: 0.6, brush: 0.3 },
+  armPrefs: { floatSide: 1.4, floatLow: 0.9, upOut: 0.3 },
+  regions: { arms: 1, hands: 0.75, spine: 0.4, head: 0.2, center: 0.1 },
+  tempo: () => 0.7,
+  init(P) {
+    const r = P.rngW, dir = r() < 0.5 ? 0 : 1;
+    P.q.rope = { h: [new DelayLine(2, 200, 1 / 60), new DelayLine(2, 200, 1 / 60)], dir, dS: { x1: dir, v1: 0, x2: dir, v2: 0 }, flipT: 5 + 6 * r(), next: 0.6 + r(),
+      side: r() < 0.5 ? 0 : 1, ev: [{ on: false }, { on: false }, { on: false }], crest: 5, crestK: 0 };
+  },
+  mod(P, v) { calmMods(P.mods, v, 0.45); P.mods.trail += 0.5 * v; },
+  gen(P, v) {
+    const st = P.q.rope, T = P.T, ts = P.ts, dts = P.dts, r = P.rngW, s0 = P.ns + 18000;
+    // the slow wave comes from one hand, and now and then from the other (blended over a few seconds)
+    st.flipT -= dts; if (st.flipT <= 0) { st.flipT = 6 + 8 * r(); if (r() < 0.7) st.dir = 1 - st.dir; }
+    const dW = cd2(st.dS, st.dir, 1.1, dts);
+    // impulses: a hand starts a wave, mostly alternating hands
+    st.next -= dts * (0.6 + 0.6 * v);
+    if (st.next <= 0) {
+      st.next = 1.3 + 1.7 * r();
+      const e = firstFree(st.ev);
+      if (e) { e.on = true; e.t = 0; e.side = st.side; e.dur = 0.75 + 0.3 * r(); e.amp = 0.75 + 0.4 * r(); e.dv = (r() < 0.72 ? 1 : -1) * (0.75 + 0.25 * r()); e.dh = (r() - 0.5) * 1.0; st.side = r() < 0.75 ? 1 - st.side : st.side; }
+    }
+    let lv = 0, lh = 0, rv = 0, rh = 0;
+    for (const e of st.ev) {
+      if (!e.on) continue;
+      e.t += dts;
+      if (e.t > e.dur * 1.7) { e.on = false; continue; }
+      const k = pulse(e.t, e.dur, 0.3) * e.amp;
+      if (e.side === 0) { lv += k * e.dv; lh += k * e.dh; } else { rv += k * e.dv; rh += k * e.dh; }
+    }
+    const wv = 0.45 * n2(ts * 0.32, s0 + 1), wh = 0.35 * n2(ts * 0.26, s0 + 2);
+    st.h[0].push(ts, lv + wv * (1 - dW), lh + wh * (1 - dW));
+    st.h[1].push(ts, rv + wv * dW, rh + wh * dW);
+    // the line: both arms long and out to the sides, its height drifting slowly, the two hands at nearly the same height
+    const lvl = 58 + 18 * n2(ts * 0.06, s0 + 3), k0 = 0.6 * v;
+    for (let s = 0; s < 2; s++) {
+      const el = lvl + 7 * n2(ts * 0.09, s0 + 4 + s), az = 12 + 12 * n2(ts * 0.05, s0 + 6 + s);
+      T[ac(s, A.UEL)] += (el - T[ac(s, A.UEL)]) * k0; T[ac(s, A.UAZ)] += (az - T[ac(s, A.UAZ)]) * k0;
+      T[ac(s, A.EF)] += (16 - T[ac(s, A.EF)]) * k0; T[ac(s, A.WF)] *= 1 - k0; T[ac(s, A.HANG)] *= 1 - k0; T[ac(s, A.DROOP)] *= 1 - k0;
+      for (let f = 0; f < 5; f++) { T[ac(s, A.CURL + f)] += (0.12 + 0.04 * f - T[ac(s, A.CURL + f)]) * k0; T[ac(s, A.SPR + f)] += 0.3 * v; }
+    }
+    // every joint on the rope reads the waves from both hands; the far end answers more (the flick)
+    let best = 0, crest = st.crest, claL = 0, claR = 0;
+    const H0 = st.h[0], H1 = st.h[1];
+    for (let i = 0; i < ROPE.length; i++) {
+      const n = ROPE[i], aL = ROPE_DL[i] * ROPE_SPD, aR = ROPE_DR[i] * ROPE_SPD;
+      const gL = 0.8 + 0.45 * Math.pow(ROPE_DL[i] / ROPE_SPAN, 1.5), gR = 0.8 + 0.45 * Math.pow(ROPE_DR[i] / ROPE_SPAN, 1.5);
+      const vv = gL * H0.read(aL, 0) + gR * H1.read(aR, 0), hh = gL * H0.read(aL, 1) + gR * H1.read(aR, 1);
+      const kind = KIND[n], s = SIDE[n];
+      if (kind === 5) for (let f = 0; f < 5; f++) { const ff = 0.035 * f; T[ac(s, A.CURL + f)] += v * 0.3 * (gL * H0.read(aL + ff, 0) + gR * H1.read(aR + ff, 0)); }
+      else if (kind === 4) { T[ac(s, A.WF)] -= v * 32 * vv; T[ac(s, A.WA)] += v * 12 * hh; }
+      else if (kind === 3) { T[ac(s, A.EF)] += v * 26 * vv; T[ac(s, A.FTW)] += v * 22 * hh; }
+      else if (kind === 2) { T[ac(s, A.UEL)] += v * 30 * vv; T[ac(s, A.UAZ)] += v * 24 * hh; }
+      else if (kind === 1) { T[ac(s, A.CLA)] += v * 11 * vv; T[ac(s, A.CLF)] += v * 7 * hh; if (s) claR = vv; else claL = vv; }
+      else { T[T3(5, 2)] += v * 3 * hh; T[T3(6, 2)] += v * 3.5 * hh; }   // the middle of the back turns as the wave crosses
+      const m = Math.abs(vv) + 0.6 * Math.abs(hh); if (m > best) { best = m; crest = i; }
+    }
+    // the shoulder girdle tilts with the wave: the upper spine bends away from the higher shoulder
+    const tilt = v * (claL - claR);
+    T[T3(6, 1)] -= 4 * tilt; T[T3(5, 1)] -= 2.5 * tilt; T[T3(4, 1)] -= tilt;
+    st.crest += (crest - st.crest) * Math.min(1, P.dt * 8); st.crestK = best;
+  },
+  glow(P, v, push) {
+    const st = P.q.rope, i = Math.max(0, Math.min(ROPE.length - 1, Math.round(st.crest)));
+    push(NODE_BONE[ROPE[i]], 0, 0, 0, 0.06, v * clamp(0.35 + st.crestK, 0.35, 1));
+    push('spine06', 0, 0.02, -0.08, 0.09, v * 0.35);
+  },
+};
+
+// ---- engines: far-away engines. The place where movement starts moves every few seconds (a shoulder, a rib, a hip,
+// the head, now and then Lena) and the rest of the body follows from there: the engine makes slow irregular impulses
+// and every joint answers a little later the farther it is. As a modifier it publishes the engine (P.engW, P.engNode,
+// P.engPrev, P.engB, P.engK): engine.js re-times everything else that is playing so it starts there and re-roots the
+// spine follower chain, and the snake's wave starts at the engine.
+const ENGINE_SITES = [
+  { node: NI.clav_L, k: 6, kind: 0, s: 0, w: 1.2 }, { node: NI.clav_R, k: 6, kind: 0, s: 1, w: 1.2 },
+  { node: NI.spine04, k: 4, kind: 1, s: 0, w: 1 }, { node: NI.spine04, k: 4, kind: 1, s: 1, w: 1 },
+  { node: NI.thigh_L, k: 0, kind: 2, s: 0, w: 1 }, { node: NI.thigh_R, k: 0, kind: 2, s: 1, w: 1 },
+  { node: NI.head, k: 9, kind: 3, s: 0, w: 1.1 }, { node: NI.pelvis, k: 0, kind: 4, s: 0, w: 0.35 }];
+const ENG_F = [0.31, 0.47, 0.73, 0.29, 0.44, 0.67, 0.27, 0.41, 0.62], ENG_SPD = 1.4;
+function engineLocal(P, site, sa, sb, sc, k) {
+  const T = P.T, s = site.s, sg = SG[s];
+  switch (site.kind) {
+    case 0: // a shoulder: the shoulder blade circles and the upper arm turns with it
+      T[ac(s, A.CLA)] += k * 12 * sb; T[ac(s, A.CLF)] += k * 11 * sa; T[ac(s, A.UTW)] += k * 16 * sc; T[ac(s, A.UEL)] += k * 10 * sb; break;
+    case 1: { // a rib: the ribcage shifts sideways over the pelvis (an S through the spine) and turns
+      const x = k * sa * sg;
+      T[T3(2, 1)] += 3.5 * x; T[T3(3, 1)] += 3 * x; T[T3(5, 1)] -= 3 * x; T[T3(6, 1)] -= 3.5 * x;
+      T[T3(4, 2)] += k * 5 * sc; T[T3(5, 2)] += k * 4 * sc; T[T3(4, 0)] += k * 3 * sb; break; }
+    case 2: // a hip: the hip lifts and drops, the pelvis shifts and turns over that leg
+      T[T3(0, 1)] -= sg * k * 9 * sa; T[PX] += sg * k * 0.022 * (0.5 + 0.5 * sa); T[T3(0, 2)] += k * 8 * sc; T[lc(s, L.KNEE)] += k * 9 * sc; T[WS] += sg * k * 0.45 * (0.5 + 0.5 * sa); break;
+    case 3: // the head: it turns, tilts and nods, the neck goes with it
+      T[T3(9, 2)] += k * 22 * sc; T[T3(9, 1)] += k * 9 * sa; T[T3(9, 0)] += k * 9 * sb; T[T3(8, 2)] += k * 8 * sc; T[T3(8, 1)] += k * 4 * sa; break;
+    default: // Lena
+      T[T3(0, 0)] += k * 10 * sb; T[T3(0, 1)] += k * 11 * sa; T[T3(0, 2)] += k * 9 * sc; T[PX] += k * 0.03 * sa; T[PZ] += k * 0.02 * sb;
+  }
+}
+Q.engines = {
+  attack: 2.0, release: 2.4, shapeGain: 0.5,
+  shapes: { ready: 1, readyLow: 1, armsMid: 0.8, plie: 0.4, twist: 0.4, armsOut: 0.4 },
+  armPrefs: { hang: 0.8, floatLow: 1, curveLow: 0.6, backLow: 0.5 },
+  regions: { spine: 0.6, arms: 0.5, head: 0.6, pelvis: 0.6, center: 0.5, legs: 0.3, hands: 0.3 },
+  tempo: () => 0.5,
+  init(P) {
+    const r = P.rngW, cur = Math.floor(r() * 7);
+    P.q.engines = { cur, prev: cur, b: 1, t: 0, hold: 3.8 + 3.2 * r(), p: Float64Array.from({ length: 9 }, () => r() * TAU), hist: new DelayLine(3, 160, 1 / 60), w8: new Float32Array(ENGINE_SITES.length) };
+  },
+  mod(P, v) { // publish the engine (as it was at the end of the last frame) for the snake, the re-timing and the spine chain
+    const st = P.q.engines, bs = smoother(st.b), A_ = ENGINE_SITES[st.cur], B_ = ENGINE_SITES[st.prev];
+    P.engW = v; P.engNode = A_.node; P.engPrev = B_.node; P.engB = bs; P.engK = B_.k + (A_.k - B_.k) * bs;
+    calmMods(P.mods, v, 0.35);
+  },
+  gen(P, v) {
+    const st = P.q.engines, T = P.T, ts = P.ts, dts = P.dts, r = P.rngW, s0 = P.ns + 19000;
+    // the engine moves every few seconds; the new place takes over in about 1.6 s
+    st.t += dts;
+    if (st.b >= 1 && st.t > st.hold) {
+      const ck = ENGINE_SITES[st.cur].kind; let tot = 0;
+      for (let i = 0; i < ENGINE_SITES.length; i++) { const S = ENGINE_SITES[i]; st.w8[i] = i === st.cur ? 0 : S.w * (S.kind === ck ? 0.5 : 1); tot += st.w8[i]; }
+      let x = r() * tot, pick = ENGINE_SITES.length - 1;
+      for (let i = 0; i < ENGINE_SITES.length; i++) { x -= st.w8[i]; if (x <= 0) { pick = i; break; } }
+      st.prev = st.cur; st.cur = pick; st.b = 0; st.t = 0; st.hold = 3.8 + 3.2 * r();
+    }
+    if (st.b < 1) st.b = Math.min(1, st.b + dts / 1.6);
+    // the engine's own pulse: slow irregular impulses in three directions, in bursts
+    const p = st.p;
+    for (let k = 0; k < 9; k++) p[k] += TAU * ENG_F[k] * (1 + 0.25 * n2(ts * 0.05 + k, s0 + k)) * dts;
+    const G = 0.55 + 0.45 * smoothstep(-0.3, 0.35, n1(ts * 0.07, s0 + 20));
+    const sa = G * impulse((Math.sin(p[0]) + 0.8 * Math.sin(p[1]) + 0.6 * Math.sin(p[2])) / 1.7);
+    const sb = G * impulse((Math.sin(p[3]) + 0.8 * Math.sin(p[4]) + 0.6 * Math.sin(p[5])) / 1.7);
+    const sc = G * impulse((Math.sin(p[6]) + 0.8 * Math.sin(p[7]) + 0.6 * Math.sin(p[8])) / 1.7);
+    st.hist.push(ts, sa, sb, sc);
+    const bs = smoother(st.b), A_ = ENGINE_SITES[st.cur], B_ = ENGINE_SITES[st.prev];
+    engineLocal(P, A_, sa, sb, sc, v * bs);
+    if (bs < 1) engineLocal(P, B_, sa, sb, sc, v * (1 - bs));
+    // from the engine through the body: every joint a little later and a little less the farther it is
+    const H = st.hist;
+    for (let j = 0; j < NN; j++) {
+      let a = 0, b = 0, c = 0;
+      for (let q = 0; q < 2; q++) {
+        const S = q ? B_ : A_, w = q ? 1 - bs : bs; if (w < 1e-3) continue;
+        const d = DIST[S.node * NN + j], age = d * ENG_SPD, g = w * (0.3 + 0.7 * Math.exp(-d / 0.4)) * (d === 0 ? 0.5 : 1);
+        a += g * H.read(age, 0); b += g * H.read(age, 1); c += g * H.read(age, 2);
+      }
+      nodeApply(T, j, a, b, c, v * 0.75, P.mods.peelAllowed);
+    }
+  },
+  glow(P, v, push) {
+    const st = P.q.engines, bs = smoother(st.b);
+    for (let q = 0; q < 2; q++) {
+      const S = ENGINE_SITES[q ? st.prev : st.cur], w = q ? 1 - bs : bs; if (w < 0.05) continue;
+      if (S.kind === 1) push('spine04', SG[S.s] * 0.11, 0.02, 0.02, 0.08, v * w); else push(NODE_BONE[S.node], 0, S.kind === 3 ? 0.1 : 0, 0, 0.08, v * w);
+    }
+  },
+};
+
+// ---- weight: one part at a time gets heavy. It sinks slowly under its own weight, is carried up again with effort
+// (bound, strong, sustained: slow, with no bounce and no overshoot) and ends up a little higher than before, while the
+// rest of the body stays light. A new part starts to get heavy while the last one is being lifted.
+const WEIGHT_PARTS = [0, 1, 2, 3, 4, 0, 1, 5, 6]; // 0 left arm, 1 right arm, 2 head, 3 chest, 4 pelvis, 5 left leg, 6 right leg
+const WEIGHT_ARM_CH = [A.UEL, A.UAZ, A.EF, A.CLA, A.CLF, A.WF, A.FTW];
+const WEIGHT_BONE = ['forearm_L', 'forearm_R', 'head', 'spine05', 'pelvis', 'shin_L', 'shin_R'];
+function weightEnv(e) {
+  const t = e.t, t1 = e.sink, t2 = t1 + e.hold, t3 = t2 + e.lift;
+  e.m = 0; e.f = 0; e.h = 0;
+  if (t < t1) e.m = smoother(t / t1);
+  else if (t < t2) e.m = 1;
+  else if (t < t3) { const u = (t - t2) / e.lift, s = Math.sin(Math.PI * u); e.m = 1 - smoother(u); e.f = s * s; e.h = smoother(u); }
+  else e.h = 1 - smoother((t - t3) / e.rest);
+}
+function chMod(P, c, heavy) { P.chOm[c] *= 1 - 0.3 * heavy; P.chZe[c] += 0.55 * heavy; }
+function weightPart(P, e, v) {
+  const T = P.T, m = e.m * v, f = e.f * v, h = e.h * v, heavy = Math.max(e.m, e.f) * v, M = P.mods;
+  P.chModOn = true;
+  switch (e.part) {
+    case 0: case 1: {
+      const s = e.part, sg = SG[s], ue = ac(s, A.UEL), ef = ac(s, A.EF);
+      T[ue] += (8 - T[ue]) * 0.95 * m;                                     // sinks toward hanging
+      T[ue] += (55 + 45 * e.high - T[ue]) * 0.9 * h;                       // then is carried up, higher than before
+      T[ac(s, A.CLA)] += -7 * m + 7 * f; T[ac(s, A.CLF)] += 3 * m; T[ac(s, A.UAZ)] += (25 - T[ac(s, A.UAZ)]) * 0.5 * h;
+      T[ef] += (8 - T[ef]) * 0.6 * m + 26 * f;                             // the weight straightens the elbow; the lift is led by the elbow
+      T[ac(s, A.WF)] += 26 * (0.6 * m + f); T[ac(s, A.HANG)] += 0.5 * m; T[ac(s, A.DROOP)] *= 1 - Math.min(1, m);
+      for (let k = 0; k < 5; k++) T[ac(s, A.CURL + k)] += 0.12 * m;
+      for (let i = 4; i <= 6; i++) T[T3(i, 1)] += sg * (2.5 * m - 3 * f); // pulled toward the heavy arm, then leaning away to carry it
+      T[WS] += sg * 0.3 * m; T[PY] -= 0.012 * f;
+      T[ac(1 - s, A.UEL)] += 8 * m;                                        // the other arm stays light
+      for (let i = 0; i < WEIGHT_ARM_CH.length; i++) chMod(P, ac(s, WEIGHT_ARM_CH[i]), heavy);
+      break;
+    }
+    case 2: // the head hangs forward and to one side, then is carried up past level by the back of the neck
+      T[T3(7, 0)] += 9 * m; T[T3(8, 0)] += 8 * m; T[T3(9, 0)] += 12 * m - 7 * h;
+      T[T3(8, 1)] += e.tilt * 5 * m; T[T3(9, 1)] += e.tilt * 6 * m; T[T3(5, 0)] += 2 * m; T[T3(6, 0)] += 3 * m;
+      T[ac(0, A.CLA)] += 2.5 * f; T[ac(1, A.CLA)] += 2.5 * f; T[GW] -= 0.5 * m;
+      for (let i = 7; i <= 9; i++) for (let k = 0; k < 3; k++) chMod(P, T3(i, k), heavy);
+      break;
+    case 3: // the chest sinks and rounds, then the sternum leads it up
+      T[T3(4, 0)] += 4 * m - 3 * h; T[T3(5, 0)] += 6 * m - 3 * h; T[T3(6, 0)] += 6 * m - 3 * h; T[T3(7, 0)] -= 3 * m;
+      for (let s = 0; s < 2; s++) { T[ac(s, A.CLF)] += 6 * m; T[ac(s, A.HANG)] += 0.2 * m; T[ac(s, A.CLA)] += 2 * f; }
+      T[PY] -= 0.015 * m;
+      for (let i = 3; i <= 6; i++) for (let k = 0; k < 3; k++) chMod(P, T3(i, k), heavy);
+      break;
+    case 4: // the pelvis sinks deep into the knees and is pushed up again by the legs; the arms float
+      P.deep -= 0.085 * m; T[T3(0, 0)] -= 6 * m; T[PZ] -= 0.02 * m;
+      for (let s = 0; s < 2; s++) { T[lc(s, L.KNEE)] += 4 * m; T[ac(s, A.UEL)] += 10 * m; }
+      spreadSpine(T, 0, 6 * f, 0, 0); T[PZ] -= 0.012 * f;
+      for (let k = 0; k < 3; k++) chMod(P, T3(0, k), heavy);
+      chMod(P, PY, heavy);
+      break;
+    default: { // a leg: heavy in the floor, then the heel and the foot are lifted slowly and set down again
+      const s = e.part - 5;
+      T[WS] += SG[s] * 0.45 * m; legAdd(T, s, L.KNEE, 6 * m); T[PY] -= 0.012 * m;
+      legAdd(T, s, L.PEEL, 0.6 * f * M.peelAllowed);
+      legAdd(T, s, L.LIFT, 0.05 * f * f * M.liftAllowed); legAdd(T, s, L.LFWD, 0.02 * f * f);
+      for (let k = 0; k < 2; k++) T[ac(k, A.UEL)] += 6 * m;
+      chMod(P, lc(s, L.LIFT), heavy); chMod(P, lc(s, L.KNEE), heavy); chMod(P, lc(s, L.PEEL), heavy);
+    }
+  }
+}
+Q.weight = {
+  attack: 2.0, release: 2.4, shapeGain: 0.45,
+  shapes: { ready: 1.2, readyLow: 0.9, armsMid: 0.9, armsOut: 0.5, plie: 0.3 },
+  armPrefs: { floatLow: 1.0, floatSide: 0.9, hang: 0.5, curveLow: 0.4 },
+  regions: { arms: 0.6, spine: 0.5, head: 0.5, pelvis: 0.5, legs: 0.45, flesh: 0.4, center: 0.35, feet: 0.2 },
+  tempo: () => 0.15,
+  init(P) { P.q.weight = { ev: [{ on: false, part: -1, m: 0, f: 0, h: 0 }, { on: false, part: -1, m: 0, f: 0, h: 0 }], last: -1 }; },
+  mod(P, v) { calmMods(P.mods, v, 0.85); P.mods.drift += 0.2 * v; },
+  gen(P, v) {
+    const st = P.q.weight, dts = P.dts, r = P.rngW;
+    let busy = false, other = -1;
+    for (const e of st.ev) if (e.on) { other = e.part; if (e.t < e.sink + e.hold + 0.5 * e.lift) busy = true; }
+    if (!busy) {
+      const e = firstFree(st.ev);
+      if (e) {
+        let part = WEIGHT_PARTS[Math.floor(r() * WEIGHT_PARTS.length)];
+        for (let g = 0; g < 4 && (part === st.last || part === other); g++) part = WEIGHT_PARTS[Math.floor(r() * WEIGHT_PARTS.length)];
+        e.on = true; e.part = part; e.t = 0; e.sink = 2.4 + 1.4 * r(); e.hold = 0.5 + 0.8 * r(); e.lift = 2.6 + 1.2 * r(); e.rest = 1.6 + 0.8 * r();
+        e.high = r(); e.tilt = r() < 0.5 ? -1 : 1; st.last = part;
+      }
+    }
+    for (const e of st.ev) {
+      if (!e.on) continue;
+      e.t += dts;
+      if (e.t > e.sink + e.hold + e.lift + e.rest) { e.on = false; e.m = e.f = e.h = 0; continue; }
+      weightEnv(e); weightPart(P, e, v);
+    }
+  },
+  glow(P, v, push) { for (const e of P.q.weight.ev) if (e.on) push(WEIGHT_BONE[e.part], 0, 0, 0.04, 0.09, v * (0.3 + 0.7 * Math.max(e.m, e.f))); },
+};
+
+// ---- space between body parts: the joints open a little, and small articulations wake up in places that usually stay
+// quiet: the back of the neck, the armpits, between the fingers, between the ribs, the wrists, the ankles.
+const SPACE_PLACES = [ // [kind, side, weight, glow bone, offset]
+  [0, 0, 1.6, 'neck01', [0, 0.03, -0.05]], [1, 0, 1.2, 'upperarm_L', [0, -0.03, 0]], [1, 1, 1.2, 'upperarm_R', [0, -0.03, 0]],
+  [2, 0, 1.4, 'middle01_L', [0, 0, 0]], [2, 1, 1.4, 'middle01_R', [0, 0, 0]], [3, 0, 0.8, 'hand_L', [0, 0, 0]], [3, 1, 0.8, 'hand_R', [0, 0, 0]],
+  [4, 0, 1.0, 'spine04', [0, 0, 0.02]], [5, 0, 0.8, 'spine06', [0, 0, -0.08]], [6, 0, 0.7, 'forearm_L', [0, 0, 0]], [6, 1, 0.7, 'forearm_R', [0, 0, 0]],
+  [7, 0, 0.6, 'thigh_L', [0, 0, 0]], [7, 1, 0.6, 'thigh_R', [0, 0, 0]], [8, 0, 0.5, 'foot_L', [0, 0, 0]], [8, 1, 0.5, 'foot_R', [0, 0, 0]], [9, 0, 0.6, 'spine02', [0, 0, -0.08]]];
+const SPACE_WSUM = SPACE_PLACES.reduce((a, p) => a + p[2], 0);
+function spaceAct(P, e, k) {
+  const T = P.T, x = e.t / e.dur, sn = Math.sin(Math.PI * x), env = sn * sn;
+  const p1 = env * e.dir * k, p2 = env * Math.sin(TAU * x + e.ph) * 0.7 * k, pl = SPACE_PLACES[e.place], s = pl[1];
+  switch (pl[0]) {
+    case 0: T[T3(7, 0)] += 5 * p1; T[T3(8, 0)] -= 4 * p1; T[T3(8, 2)] += 6 * p2; T[T3(9, 1)] += 4 * p2; break; // the back of the neck
+    case 1: T[ac(s, A.UEL)] += 12 * Math.abs(p1); T[ac(s, A.UAZ)] += 10 * p2; T[ac(s, A.CLA)] += 4 * Math.abs(p1); T[ac(s, A.UTW)] += 10 * p2; break; // an armpit opens
+    case 2: for (let f = 0; f < 5; f++) { // fingers part one after another
+      const y = clamp((e.t - f * 0.07) / (e.dur * 0.8), 0, 1), w = Math.sin(Math.PI * y), q = w * w * k;
+      T[ac(s, A.SPR + f)] += 0.7 * q * (f % 2 ? -1 : 1) * e.dir; T[ac(s, A.CURL + f)] += 0.2 * q; } break;
+    case 3: T[ac(s, A.WA)] += 14 * p1; T[ac(s, A.WF)] += 12 * p2; break; // a wrist
+    case 4: T[T3(4, 1)] += 3 * p1; T[T3(5, 1)] -= 3 * p1; T[T3(4, 2)] += 3 * p2; break; // between the ribs
+    case 5: T[ac(0, A.CLF)] += 7 * p1; T[ac(1, A.CLF)] += 7 * p1; T[ac(0, A.CLA)] += 3 * p2; T[ac(1, A.CLA)] -= 3 * p2; break; // between the shoulder blades
+    case 6: T[ac(s, A.FTW)] += 28 * p1; T[ac(s, A.EF)] += 10 * p2; break; // an elbow
+    case 7: T[T3(0, 1)] += SG[s] * 4 * p1; legAdd(T, s, L.KNEE, 8 * p2); break; // a hip joint
+    case 8: legAdd(T, s, L.INV, 6 * Math.abs(p1)); legAdd(T, s, L.TOE, 14 * p2); break; // an ankle and the toes
+    default: T[T3(1, 0)] += 3 * p1; T[T3(2, 0)] -= 2 * p1; T[T3(2, 1)] += 2 * p2; // between the lower vertebrae
+  }
+}
+Q.space = {
+  attack: 2.0, release: 2.4, shapeGain: 0.4,
+  shapes: { ready: 1.2, armsMid: 0.9, armsOut: 0.8, readyLow: 0.5 },
+  armPrefs: { floatLow: 1.2, floatSide: 0.8, curveLow: 0.4, hang: 0.4 },
+  regions: { hands: 0.8, head: 0.6, arms: 0.5, spine: 0.4, feet: 0.3, legs: 0.2 },
+  tempo: () => 1.2,
+  init(P) { P.q.space = { next: 0.3, ev: [{ on: false }, { on: false }, { on: false }], last: -1, last2: -1 }; },
+  mod(P, v) { calmMods(P.mods, v, 0.9); },
+  gen(P, v) {
+    const st = P.q.space, r = P.rngW;
+    st.next -= P.dts;
+    if (st.next <= 0) {
+      st.next = (0.5 + 0.6 * r()) / (0.45 + 0.75 * v);
+      const e = firstFree(st.ev);
+      if (e) {
+        let pick = 0;
+        for (let g = 0; g < 4; g++) {
+          let x = r() * SPACE_WSUM; pick = SPACE_PLACES.length - 1;
+          for (let i = 0; i < SPACE_PLACES.length; i++) { x -= SPACE_PLACES[i][2]; if (x <= 0) { pick = i; break; } }
+          if (pick !== st.last && pick !== st.last2) break;
+        }
+        e.on = true; e.place = pick; e.t = 0; e.dur = 0.55 + 0.4 * r(); e.amp = 0.8 + 0.4 * r(); e.dir = r() < 0.5 ? -1 : 1; e.ph = r() * TAU;
+        st.last2 = st.last; st.last = pick;
+      }
+    }
+    for (const e of st.ev) {
+      if (!e.on) continue;
+      e.t += P.dts;
+      if (e.t >= e.dur) { e.on = false; continue; }
+      spaceAct(P, e, 1.45 * v * e.amp);
+    }
+  },
+  post(P, v) { // the joints open a little: armpits, elbows, wrists, fingers, the back of the neck
+    const T = P.T;
+    for (let s = 0; s < 2; s++) {
+      T[ac(s, A.UEL)] += 12 * v; T[ac(s, A.CLA)] += 1.5 * v;
+      const ef = ac(s, A.EF); if (T[ef] > 12) T[ef] -= (T[ef] - 12) * 0.3 * v;
+      T[ac(s, A.WF)] *= 1 - 0.3 * v;
+      for (let f = 0; f < 5; f++) { const o = ac(s, A.CURL + f); T[o] -= (T[o] - 0.08) * 0.45 * v; T[ac(s, A.SPR + f)] += 0.35 * v; }
+    }
+    T[T3(7, 0)] -= 2 * v; T[T3(9, 0)] += 3 * v;
+    for (let i = 1; i <= 6; i++) { const o = T3(i, 0); if (T[o] > 0) T[o] *= 1 - 0.25 * v; }
+  },
+  glow(P, v, push) {
+    for (const e of P.q.space.ev) if (e.on) { const pl = SPACE_PLACES[e.place], x = Math.sin(Math.PI * e.t / e.dur); push(pl[3], pl[4][0], pl[4][1], pl[4][2], 0.045, v * (0.3 + 0.7 * x * x)); }
+  },
+};
+
+// ---- soft (modifier): the other end of the thick range. Free flow, light and sustained: the springs lose some damping,
+// so a move carries on after the part that started it has stopped (follow-through); wrists and fingers trail, the spine
+// passes motion on more slowly, the flesh is loose. Its own motion is a light waft in which the elbow, the forearm, the
+// wrist and the fingers repeat what the upper arm did a moment before.
+Q.soft = {
+  attack: 2.2, release: 2.4, shapeGain: 0.35,
+  shapes: { armsMid: 0.9, armsOut: 0.7, ready: 0.8, brush: 0.5 },
+  armPrefs: { floatLow: 1.2, floatSide: 0.9, hang: 0.5 },
+  regions: { flesh: 0.6, arms: 0.5, hands: 0.5, spine: 0.3, center: 0.2 },
+  tempo: () => 0.2,
+  mod(P, v) {
+    const M = P.mods;
+    M.loose += 0.4 * v; M.trail += 0.9 * v; M.chainTau *= 1 + 0.9 * v; M.chain *= 1 + 0.15 * v; // the stance springs keep their stiffness (balance)
+    M.slowScale *= 1 - 0.06 * v; M.fastScale *= 1 - 0.3 * v; M.fleshGain += 0.35 * v; M.fleshStiff *= 1 - 0.3 * v; M.fleshDamp *= 1 - 0.3 * v;
+    M.armLong += 0.5 * v; M.gesture *= 1 - 0.3 * v; M.gestureHands *= 1 - 0.25 * v; M.holdDrift += 0.2 * v;
+  },
+  gen(P, v) {
+    v *= 1.35;
+    const T = P.T, ts = P.ts, s0 = P.ns + 23000;
+    for (let s = 0; s < 2; s++) {
+      const o = s0 + s * 13;
+      armAdd(T, s, A.UEL, v * 22 * n2(ts * 0.21, o));
+      armAdd(T, s, A.UAZ, v * 26 * n2(ts * 0.17, o + 1));
+      armAdd(T, s, A.EF, v * (6 + 18 * n2((ts - 0.35) * 0.21, o)));
+      armAdd(T, s, A.FTW, v * 34 * n2((ts - 0.45) * 0.17, o + 1));
+      armAdd(T, s, A.WF, v * 26 * n2((ts - 0.6) * 0.21, o));
+      armAdd(T, s, A.WA, v * 12 * n2((ts - 0.6) * 0.17, o + 1));
+      for (let f = 0; f < 5; f++) { T[ac(s, A.CURL + f)] += v * 0.14 * n2((ts - 0.7 - f * 0.06) * 0.21, o); T[ac(s, A.SPR + f)] += 0.3 * v; }
+    }
+    spreadSpine(T, 0, v * 4 * n2(ts * 0.15, s0 + 30), v * 8 * n2(ts * 0.13, s0 + 31), v * 8 * n2(ts * 0.11, s0 + 32));
+    T[T3(9, 1)] += v * 4 * n2((ts - 0.5) * 0.13, s0 + 31);
+    T[WS] += v * 0.5 * n2(ts * 0.16, s0 + 33); T[PX] += v * 0.012 * n2(ts * 0.14, s0 + 34);
+  },
+  post(P, v) { // soft hands: fingers open and loose, no fists
+    const T = P.T;
+    for (let s = 0; s < 2; s++) for (let f = 0; f < 5; f++) { const o = ac(s, A.CURL + f); T[o] -= (T[o] - 0.14) * 0.4 * v; T[ac(s, A.SPR + f)] += 0.15 * v; }
+  },
+  glow(P, v, push) { push('spine04', 0, 0, 0.06, 0.16, v * 0.35); push('hand_L', 0.03, -0.05, 0, 0.06, v * 0.35); push('hand_R', -0.03, -0.05, 0, 0.06, v * 0.35); },
+};
+
 export const QUALITY_ORDER = ['float', 'lunas', 'lena', 'snake', 'balls', 'curves', 'shake', 'quake', 'boil', 'groove', 'silly', 'explosive',
-  'collapse', 'melt', 'tashi', 'ashi', 'grab', 'forces', 'dolfi', 'hotfloor', 'countdown', 'thick', 'time', 'biba', 'flesh'];
+  'collapse', 'melt', 'tashi', 'ashi', 'grab', 'forces', 'dolfi', 'hotfloor', 'countdown', 'thick', 'time', 'biba', 'flesh',
+  'oba', 'rope', 'engines', 'weight', 'space', 'soft'];
 export const BONE_EXISTS = (n) => !!BONE_BY_NAME[n];

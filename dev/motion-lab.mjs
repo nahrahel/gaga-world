@@ -31,6 +31,43 @@ const ABL = ['float', 'lunas', 'lena', 'snake', 'balls', 'curves', 'shake', 'qua
 for (const id of ABL) S.push({ name: `${id} (gen off)`, layers: { [id]: 0.7 }, ablate: [id], ablation: true });
 S.push({ name: 'idle (repeat)', layers: {}, repeatOf: 'idle' });
 
+// ---- wave 4: new words, dials, impulses, ensemble (appended: the scenarios above run exactly as before)
+const W4 = ['oba', 'rope', 'engines', 'weight', 'space', 'soft'];
+for (const id of W4) S.push({ name: id, layers: { [id]: 0.7 }, w4: 'word' });
+S.push({ name: 'engines+snake', layers: { engines: 0.7, snake: 0.6 }, w4: 'word', ref: 'snake@0.6' });
+S.push({ name: 'snake@0.6', layers: { snake: 0.6 }, w4: 'ref' });
+S.push({ name: 'soft+float', layers: { soft: 0.7, float: 0.6 }, w4: 'word' });
+for (const id of W4) S.push({ name: `${id} (gen off)`, layers: { [id]: 0.7 }, ablate: [id], ablation: true });
+S.push({ name: 'engines+snake (gen off)', layers: { engines: 0.7, snake: 0.6 }, ablate: ['engines'], ablation: true });
+const DL = { float: 0.6, snake: 0.5 };
+S.push({ name: 'dials ref', layers: DL, w4: 'ref' });
+for (const [n, d] of [['size 1.6', { size: 1.6 }], ['size 0.5', { size: 0.5 }], ['level -1', { level: -1 }], ['level +1', { level: 1 }], ['tempo 1.6', { tempo: 1.6 }], ['tempo 0.6', { tempo: 0.6 }],
+  ['size 1.6 level -1', { size: 1.6, level: -1 }], ['size 1.6 tempo 1.6 level +1', { size: 1.6, tempo: 1.6, level: 1 }]]) S.push({ name: n, layers: DL, dials: d, w4: 'dial', ref: 'dials ref' });
+S.push({ name: 'dial sweep', layers: DL, w4: 'dial', ref: 'dials ref', duration: 40, events: [{ t: 12, dials: { size: 1.6 } }, { t: 17, dials: { level: -1 } }, { t: 23, dials: { level: 1 } },
+  { t: 29, dials: { tempo: 1.6, size: 0.5 } }, { t: 35, dials: { level: -1, tempo: 0.6 } }, { t: 41, dials: { size: 1, tempo: 1, level: 0 } }] });
+const imp = (bone, ts, extra = {}) => ts.map(t => ({ t, impulse: { bone, ...extra } }));
+S.push({ name: 'impulse hand_L', layers: {}, w4: 'impulse', ref: 'idle', events: imp('hand_L', [11, 17, 23, 29, 35]) });
+S.push({ name: 'impulse head', layers: {}, w4: 'impulse', ref: 'idle', events: imp('head', [11, 17, 23, 29, 35]) });
+S.push({ name: 'impulse foot_R', layers: {}, w4: 'impulse', ref: 'idle', events: imp('foot_R', [11, 17, 23, 29, 35]) });
+S.push({ name: 'impulse spine03 + float', layers: { float: 0.6 }, w4: 'impulse', ref: 'float', events: [...imp('spine03', [11, 23]), ...imp('hand_R', [17, 29]), ...imp('upperarm_L', [35])] });
+S.push({ name: 'impulse unknown', layers: {}, w4: 'impulse', ref: 'idle', events: [...imp('banana', [12]), ...imp('hand_L', [18], { who: 999 }), ...imp('index02_R', [24])] });
+{ // spammed: 30 clicks a second for 2 s on five places, twice, plus a burst on one hand
+  const ev = []; const bones = ['hand_L', 'hand_R', 'head', 'spine03', 'foot_L'];
+  for (const t0 of [12, 26]) for (let i = 0; i < 60; i++) ev.push({ t: t0 + i / 30, impulse: { bone: bones[i % 5], strength: 1.5 }, quiet: i > 0 });
+  for (let i = 0; i < 40; i++) ev.push({ t: 20 + i / 60, impulse: { bone: 'hand_R', strength: 1.5 }, quiet: i > 0 });
+  S.push({ name: 'impulse spam', layers: { float: 0.5 }, w4: 'impulse', ref: 'float', events: ev });
+}
+S.push({ name: 'ensemble6', layers: { float: 0.6, snake: 0.5 }, ensemble: 5, w4: 'ensemble', ref: 'dials ref' });
+S.push({ name: 'ensemble6 member', layers: { float: 0.6, snake: 0.5 }, ensemble: 5, track: 3, w4: 'ensemble', ref: 'dials ref' });
+S.push({ name: 'ensemble6 member + oba', layers: { oba: 0.7 }, ensemble: 5, track: 2, w4: 'ensemble', ref: 'oba' });
+// travel: one impulse per run, measured against a twin run without it (seeds 7, 8, 9)
+const TRAVEL = ['hand_L', 'hand_R', 'head', 'foot_R', 'spine03', 'upperarm_L'];
+for (const b of TRAVEL) for (const seed of [7, 8, 9]) S.push({ name: `travel ${b} s${seed}`, seed, warmup: 10, duration: 4, layers: {}, pair: true, events: [{ t: 10.5, impulse: { bone: b } }], travel: b });
+for (const seed of [7, 8, 9]) S.push({ name: `travel hand_L+oba s${seed}`, seed, warmup: 10, duration: 4, layers: { oba: 0.6 }, pair: true, events: [{ t: 10.5, impulse: { bone: 'hand_L' } }], travel: 'hand_L+oba' });
+S.push({ name: 'impulse hand_L (repeat)', layers: {}, events: imp('hand_L', [11, 17, 23, 29, 35]), repeatOf: 'impulse hand_L' });
+S.push({ name: 'ensemble6 member (repeat)', layers: { float: 0.6, snake: 0.5 }, ensemble: 5, track: 3, repeatOf: 'ensemble6 member' });
+S.push({ name: 'dial sweep (repeat)', layers: DL, duration: 40, events: S.find(x => x.name === 'dial sweep').events, repeatOf: 'dial sweep' });
+
 const PLOTS = [
   ['snake@0.8', 'kymo', { span: 20 }], ['snake+float', 'kymo', { span: 20 }], ['lena', 'kymo', { span: 20 }], ['idle', 'kymo', { span: 20 }],
   ['trans lena>snake', 'kymo', { from: 6, span: 30 }],
@@ -71,6 +108,8 @@ const cross = {};
 if (idle && !idle.error) {
   // determinism
   if (R['idle (repeat)']) cross.deterministic = R['idle (repeat)'].hash === idle.hash;
+  const reps = S.filter(x => x.repeatOf && R[x.name] && R[x.repeatOf] && !R[x.name].error);
+  if (reps.length > 1) cross.deterministicAll = Object.fromEntries(reps.map(x => [x.repeatOf, R[x.name].hash === R[x.repeatOf].hash]));
   // sameness: each word's band-power signature relative to idle; cosine similarity between words
   const vec = (r) => Object.keys(idle.rhythm.sig).flatMap(g => r.rhythm.sig[g].map((v, i) => v - idle.rhythm.sig[g][i]));
   const words = TIER1.filter(w => R[w] && !R[w].error);
@@ -88,6 +127,24 @@ if (idle && !idle.error) {
       sigCosGenOffVsFull: +cos(vec(b), vec(a)).toFixed(2) };
   }
   cross.generatorShare = share;
+  // wave 4 words: the same distance from idle and generator share (not part of the tier 1 sameness mean above)
+  const w4 = {}, UPG = ['pelvis', 'lumbar', 'thorax', 'neckhead', 'shoulder', 'upperarm', 'forearm', 'hand'];
+  const upRms = (r) => Math.sqrt(UPG.reduce((s, g) => s + (r.rhythm.rms[g] || 0) ** 2, 0) / UPG.length);
+  for (const id of [...W4, 'engines+snake']) {
+    const a = R[id], b = R[`${id} (gen off)`]; if (!a || a.error) continue;
+    w4[id] = { distFromIdle: +Math.sqrt(vec(a).reduce((s, x) => s + x * x, 0) / vec(a).length).toFixed(3),
+      cosToTier1Max: Math.max(...words.map(w => +cos(vec(a), V[w]).toFixed(2))),
+      ...(b && !b.error ? { full: a.rhythm.meanSpeed, genOff: b.rhythm.meanSpeed, genShare: +(1 - b.rhythm.meanSpeed / a.rhythm.meanSpeed).toFixed(2), upperShare: +(1 - upRms(b) / upRms(a)).toFixed(2), sigCosGenOffVsFull: +cos(vec(b), vec(a)).toFixed(2) } : {}) };
+  }
+  cross.w4 = w4;
+  // impulse travel (paired runs)
+  const tv = {};
+  for (const x of S.filter(x => x.travel && R[x.name] && R[x.name].impulse && R[x.name].impulse.events)) {
+    const e = R[x.name].impulse.events[0]; if (!e) continue;
+    (tv[x.travel] ||= []).push(e);
+  }
+  const avg = (a, k) => { const v = a.map(e => e[k]).filter(z => z != null); return v.length ? +(v.reduce((p, q) => p + q, 0) / v.length).toFixed(2) : null; };
+  cross.travel = Object.fromEntries(Object.entries(tv).map(([b, a]) => [b, { runs: a.length, rho: avg(a, 'rho'), spread: avg(a, 'spread'), settle: avg(a, 'settle'), head: avg(a, 'head'), originPeak: avg(a, 'originPeak'), responders: avg(a, 'responders'), order: a[0].order.slice(0, 9) }]));
   // schedule overlap: share of 0.5 s samples where two words hold the same body shape and the same two arm postures (same seed)
   if (idle.schedule) {
     const ov = (a, b) => { const n = Math.min(a.length, b.length); let s = 0; for (let i = 0; i < n; i++) if (a[i] === b[i]) s++; return n ? s / n : 0; };
@@ -139,6 +196,31 @@ function markdown(o, base) {
     L.push('| word | distance from idle (log10 power) | own generator share of motion | full / gen off / idle mean speed deg/s | same pose as idle |', '|---|---|---|---|---|');
     for (const w of Object.keys(c.sameness.distFromIdle)) { const g = c.generatorShare[w];
       L.push(`| ${w} | ${c.sameness.distFromIdle[w]} | ${g ? pc(g.genShare) : '-'} | ${g ? `${g.full} / ${g.genOff} / ${g.idle}` : '-'} | ${c.scheduleOverlap ? pc(c.scheduleOverlap.withIdle[w]) : '-'} |`); }
+  }
+  // wave 4 bar: no added snaps (vs the reference scenario), penetration 0, slide under 3.5 mm, COM outside under 6%, NaN 0
+  const w4rows = S.filter(x => x.w4 && x.w4 !== 'ref' && !x.travel && R[x.name] && !R[x.name].error);
+  if (w4rows.length) {
+    L.push('', '## Wave 4 bar', '', 'Leg snaps come with foot events (every step or lift makes about 2 to 3; tier 1 words range 1.9 to 4.9 per event), so they are given per step or lift. Bar: upper snaps no higher than the reference + 1/min, leg snaps per foot event 3.5 or less (or leg snaps/min within the reference + 6), toe and heel penetration 0, slide under 3.5 mm, COM outside under 6%, NaN 0. Gen share: the word\'s own generator share of the motion (1 - mean speed with it off / with it on); upper: the same over the trunk, neck, head and arms only (steps excluded).', '');
+    L.push('| scenario | ref | upper snaps/min (ref) | leg snaps per step or lift | slide max mm | pen toe/heel mm | COM outside | NaN | gen share / upper | ms/frame/performer | pass |', '|---|---|---|---|---|---|---|---|---|---|---|');
+    for (const x of w4rows) {
+      const r = R[x.name], ref = R[x.ref || 'idle'], g = r.ground, su = r.smooth.upperSnapsPerMin, sr = ref && !ref.error ? ref.smooth.upperSnapsPerMin : null;
+      const fe = g.stepsPerMin + g.liftsPerMin, lr = fe > 0 ? r.smooth.legSnapsPerMin / fe : (r.smooth.legSnapsPerMin > 0 ? 99 : 0);
+      const gs = c.w4 && c.w4[x.name];
+      const ok = (sr == null || su <= sr + 1) && (lr <= 3.5 || (ref && r.smooth.legSnapsPerMin <= ref.smooth.legSnapsPerMin + 6)) && g.penetrationByPointMm.toe === 0 && g.penetrationByPointMm.heel === 0 && g.slideMaxMm < 3.5 && g.unbalancedFrac < 0.06 && !r.nan;
+      L.push(`| ${x.name} | ${x.ref || 'idle'} | ${f(su)} (${f(sr)}) | ${f(lr, 2)} | ${f(g.slideMaxMm)} | ${f(g.penetrationByPointMm.toe)}/${f(g.penetrationByPointMm.heel)} | ${pc(g.unbalancedFrac)} | ${r.nan} | ${gs && gs.genShare != null ? pc(gs.genShare) + ' / ' + pc(gs.upperShare) : '-'} | ${r.perf ? r.perf.msPerPerformer : '-'} | ${ok ? 'yes' : '**no**'} |`);
+    }
+    if (c.w4) { L.push('', '| word | distance from idle | full / gen off mean speed deg/s | gen share | upper-body gen share | max cosine to a tier 1 word |', '|---|---|---|---|---|---|');
+      for (const [w, v] of Object.entries(c.w4)) L.push(`| ${w} | ${v.distFromIdle} | ${v.full ?? '-'} / ${v.genOff ?? '-'} | ${v.genShare == null ? '-' : pc(v.genShare)} | ${v.upperShare == null ? '-' : pc(v.upperShare)} | ${v.cosToTier1Max} |`); }
+    const ir = w4rows.filter(x => R[x.name].impulse);
+    if (ir.length) { L.push('', '### Impulses', '', 'rho: Spearman correlation of hop distance from the origin vs onset time over the bones that respond (1 = strictly in order). spread: first to last onset. settle: time until the summed extra speed stays under 20% of its peak.', '');
+      for (const x of ir) { const m = R[x.name].impulse; L.push(`- **${x.name}**: ${m.n} measured, refused ${m.refused}; mean rho ${m.meanRho}, spread ${m.meanSpread} s, settle ${m.meanSettle} s, origin peak ${m.meanOriginPeak} deg/s`);
+        for (const e of (m.events || []).slice(0, 2)) L.push(`  - @${e.t} ${e.bone}: rho ${e.rho}, ${e.responders} bones, head onset ${e.head} s; order ${e.order.slice(0, 7).join(', ')}`); } }
+    if (c.travel && Object.keys(c.travel).length) {
+      L.push('', '### Impulse travel (one impulse per run, compared with a twin run without it; seeds 7, 8, 9)', '', '| origin | rho (hop distance vs onset) | spread s | settle s | head onset s | origin peak deg/s | bones responding | order (seed 7, onset s) |', '|---|---|---|---|---|---|---|---|');
+      for (const [b, v] of Object.entries(c.travel)) L.push(`| ${b} | ${v.rho} | ${v.spread} | ${v.settle} | ${v.head} | ${v.originPeak} | ${v.responders} | ${v.order.join(', ')} |`);
+    }
+    if (c.deterministicAll) L.push('', `Determinism (repeat runs, same hash): ${Object.entries(c.deterministicAll).map(([k, v]) => `${k} ${v}`).join(', ')}.`);
+    const er = S.filter(x => x.ensemble && R[x.name] && R[x.name].perf); if (er.length) L.push('', `Ensemble cost (headless Chromium, ${R[er[0].name].perf.performers} performers): ${R[er[0].name].perf.msPerFrame} ms per frame, ${R[er[0].name].perf.msPerPerformer} ms per performer; single performer idle: ${R.idle?.perf?.msPerPerformer ?? '-'} ms.`);
   }
   return L.join('\n') + '\n';
 }

@@ -34,5 +34,10 @@ run('no words', 'Hello everyone.\nWelcome to class.', (r) => {
 run('speakers', 'Ana: Welcome, start with float.\nBen: ok\nAna: Find lena.\nBen: like this?\nAna: Biba, away from the sit bones.', (r) => {
   expect(r.kept === 3 && r.dropped === 2, 'the most frequent speaker is the teacher');
 });
+run('new words', 'Find the oba.\nRope of the arms.\nFar-away engines.\nSense the weight of your arms.\nSpace between the joints.\nSoft. Softer.\nThe engine low in the belly, lena.', (r, at) => {
+  expect(['oba', 'rope', 'engines', 'weight', 'space', 'soft'].every((id) => r.found.some((f) => f.id === id)), 'all six new words are found');
+  expect(at(/Softer/).set.soft > 0.6, '"Softer" raises Soft');
+  expect(at(/lena/).set.lena && !at(/lena/).set.engines, 'the engine in the belly is Lena');
+});
 console.log(bad ? `\n${bad} failed` : '\nall checks pass');
 process.exit(bad ? 1 : 0);

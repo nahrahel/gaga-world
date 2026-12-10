@@ -3,11 +3,14 @@
 // base stance + slow carrier shape -> breath, drift, weight shifts, small gestures -> quality generators ->
 // threads -> posture modifiers -> stance and balance -> gaze -> follow-through -> joint springs -> accents ->
 // rig (soft joint limits, arm aim, collisions, leg IK onto planted feet).
+// Wave 4: dials (size, tempo, level), click impulses that travel through the body graph (travel.js), the ensemble role,
+// and the engines word's re-timing of everything else so it starts at the far engine.
 // Deterministic for a given seed and dt sequence; no allocations in the per-frame path.
 import { makeRng, n1, n2, n3, clamp, smoothstep, smoother, cd2 } from './noise.js';
 import { createRig, BASE, NCH, TR, PX, PY, PZ, A, L, ac, lc, STW, FYAW, REL, WS, GW, SG, GROUPS, CH_GROUP, NTR, ARM0, ARMN, LEG0, LEGN } from './rig.js';
 import { createShapeState, updateShapes, spreadSpine, createArmState, updateArms } from './shapes.js';
 import { Q, QUALITY_ORDER, baseLayer } from './qualities.js';
+import { NN, NI, KIND, SIDE, DISTAL, DIST, NODE_BONE, nodeOfBone, nodeApply, pulse } from './travel.js';
 import { BONE_INDEX, BONE_BY_NAME, BONES } from '../skeleton.js';
 
 const TAU = Math.PI * 2, D2R = Math.PI / 180, R2D = 180 / Math.PI;
@@ -79,6 +82,48 @@ const SEGM = [['head', 0.069, 0.5], ['neck01', 0.006, 0.5], ['neck02', 0.006, 0.
   ...['_L', '_R'].flatMap(s => [['upperarm' + s, 0.028, 0.436], ['forearm' + s, 0.016, 0.43], ['hand' + s, 0.006, 0.8], ['thigh' + s, 0.1, 0.433], ['shin' + s, 0.0465, 0.433], ['foot' + s, 0.0145, 0.45]])]
   .map(([n, m, f]) => { const b = BONES[BONE_INDEX[n]]; return { i: BONE_INDEX[n], m, v: [(b.tail[0] - b.head[0]) * f, (b.tail[1] - b.head[1]) * f, (b.tail[2] - b.head[2]) * f] }; });
 const CHAIN_BETA = [0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.9, 0.9, 0.9]; // neck and head take nearly all of their moving part from the segment below (the head follows the chest)
+const CHAIN_BETA_DN = [0.4, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.6, 0.6, 0]; // engines above a segment: its share taken from the segment above
+
+// impulses: each channel's sum of overlapping impulses saturates softly at these sizes, so a burst of clicks stays bounded
+const IMP_CAP = new Float32Array(NCH).fill(1);
+for (let i = 0; i < NTR; i++) for (let k = 0; k < 3; k++) IMP_CAP[T3(i, k)] = i === 0 ? 14 : i >= 7 ? 22 : 12;
+IMP_CAP[PX] = 0.035; IMP_CAP[PY] = 0.04; IMP_CAP[PZ] = 0.03; IMP_CAP[WS] = 0.45;
+for (let s = 0; s < 2; s++) {
+  IMP_CAP[ac(s, A.CLF)] = IMP_CAP[ac(s, A.CLA)] = 14; IMP_CAP[ac(s, A.UEL)] = IMP_CAP[ac(s, A.UAZ)] = 55; IMP_CAP[ac(s, A.UTW)] = 45;
+  IMP_CAP[ac(s, A.EF)] = 45; IMP_CAP[ac(s, A.FTW)] = 45; IMP_CAP[ac(s, A.WF)] = 36; IMP_CAP[ac(s, A.WA)] = 22;
+  for (let f = 0; f < 10; f++) IMP_CAP[ac(s, A.CURL + f)] = 0.6;
+  IMP_CAP[lc(s, L.PEEL)] = 1.0; IMP_CAP[lc(s, L.LIFT)] = 0.035; IMP_CAP[lc(s, L.LFWD)] = 0.025; IMP_CAP[lc(s, L.KNEE)] = 20; IMP_CAP[lc(s, L.INV)] = 10; IMP_CAP[lc(s, L.TOE)] = 25;
+}
+const IMP_SLOTS = 10;
+const IMP_TG = [1.2, 2.5, 2.5, 2.5, 2.5, 2.5, 2.5, 1.8, 1.8, 1.5]; // the trunk segments need more push than a limb to show
+// engines: the channels that are re-timed (the posture and texture of the trunk, arms, hands and knees; the stance, the pelvis
+// offsets and the weight stay immediate, so the feet and the balance never wait) and the body-graph node each belongs to
+const RT_CH = [], RT_NODE = [];
+for (let i = 0; i < NTR; i++) for (let k = 0; k < 3; k++) { RT_CH.push(T3(i, k)); RT_NODE.push(i); }
+for (let s = 0; s < 2; s++) {
+  const x = s ? '_R' : '_L', add = (c, n) => { RT_CH.push(c); RT_NODE.push(NI[n + x]); };
+  for (const k of [A.CLF, A.CLA]) add(ac(s, k), 'clav');
+  for (const k of [A.UEL, A.UAZ, A.UTW, A.HANG, A.DROOP]) add(ac(s, k), 'upper');
+  for (const k of [A.EF, A.FTW]) add(ac(s, k), 'fore');
+  for (const k of [A.WF, A.WA]) add(ac(s, k), 'hand');
+  for (let f = 0; f < 10; f++) add(ac(s, A.CURL + f), 'fing');
+  add(lc(s, L.KNEE), 'thigh'); add(lc(s, L.INV), 'foot'); add(lc(s, L.TOE), 'foot');
+}
+const NRT = RT_CH.length, RT_SPD = 1.3, RT_CAP = 150, RT_H = 1 / 60; // up to 2.5 s of history at 60 Hz
+const DIAL_W = 8; // dials ease through two critically damped stages (90% in about 0.8 s)
+// size: how much of each channel's generator motion the size dial scales (the stance width, the foot angle and the gaze
+// weight stay; the feet leave the floor only a little higher)
+const SZ_K = new Float32Array(NCH).fill(1);
+SZ_K[STW] = 0; SZ_K[FYAW] = 0; SZ_K[GW] = 0; SZ_K[WS] = 0.5; SZ_K[PX] = 0.5; SZ_K[PZ] = 0.5; SZ_K[REL] = 0.5;
+for (let s = 0; s < 2; s++) { SZ_K[lc(s, L.LIFT)] = 0.5; SZ_K[lc(s, L.LFWD)] = 0.5; SZ_K[lc(s, L.FOFF)] = 0; } // the stance itself (where the feet stand) keeps its size
+const SH_FIX = new Uint8Array(NCH); // posture channels the size dial leaves alone: where the feet stand and the gaze weight
+SH_FIX[STW] = SH_FIX[FYAW] = SH_FIX[GW] = 1; for (let s = 0; s < 2; s++) SH_FIX[lc(s, L.FOFF)] = 1;
+function easeDial(S, tgt, dt) {
+  if (S.x2 === tgt && S.x1 === tgt && S.v1 === 0 && S.v2 === 0) return tgt;
+  const x = cd2(S, tgt, DIAL_W, dt);
+  if (Math.abs(x - tgt) < 1e-5 && Math.abs(S.x1 - tgt) < 1e-5 && Math.abs(S.v1) < 1e-4 && Math.abs(S.v2) < 1e-4) { S.x1 = S.x2 = tgt; S.v1 = S.v2 = 0; return tgt; }
+  return x;
+}
 
 export function createEngine(THREE, { vocab } = {}) {
   const rig = createRig(THREE);
@@ -88,6 +133,7 @@ export function createEngine(THREE, { vocab } = {}) {
   const performers = new Map();
   const listeners = { layers: [] };
   let nextId = 1, clock = 0;
+  const dials = { size: 1, tempo: 1, level: 0 };
   const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
   const prefs = {}, armPrefs = {};
   for (const id of QUALITY_ORDER) { prefs[id] = Q[id].shapes || {}; armPrefs[id] = Q[id].armPrefs || {}; }
@@ -99,8 +145,10 @@ export function createEngine(THREE, { vocab } = {}) {
   function addPerformer(figure, { seed = 1, role = 'soloist', variation = 0.5 } = {}) {
     // rng reads through rngSrc so setSeed can swap the stream for every holder of rng at once
     const rngSrc = { g: makeRng(seed * 7919 + 13) }, rng = () => rngSrc.g();
+    // a second stream for the wave 4 words and impulses: their choices never shift the choices of the older words
+    const rngWSrc = { g: makeRng(seed * 104729 + 71) }, rngW = () => rngWSrc.g();
     const P = {
-      id: nextId++, figure, seed, role, variation: clamp(variation, 0, 1), rng, rngSrc, ns: (seed * 7919) % 100000,
+      id: nextId++, figure, seed, role, variation: clamp(variation, 0, 1), rng, rngSrc, rngW, rngWSrc, ns: (seed * 7919) % 100000,
       T: new Float32Array(NCH), X: Float32Array.from(BASE), V: new Float32Array(NCH), ACC: new Float32Array(NCH),
       C: Float32Array.from(BASE), Cprev: Float32Array.from(BASE), omega: new Float32Array(NCH), zeta: new Float32Array(NCH),
       ts: rng() * 100, tf: rng() * 100, dt: 0, dts: 0, dtf: 0, breathPh: rng() * TAU, breath: 0,
@@ -119,6 +167,12 @@ export function createEngine(THREE, { vocab } = {}) {
       act: { regions: {}, energy: 0, tempo: 0.25, dominant: null }, regionSpeed: {},
       glow: Array.from({ length: 8 }, () => ({ bone: 'pelvis', offset: [0, 0, 0], radius: 0.05, intensity: 0 })), glowOut: [],
       flesh: { gain: 0.12, stiffness: 140, damping: 9 },
+      // dials (eased per performer), movement dt, size scaling scratch, per-channel spring changes (weight)
+      dS: { x1: dials.size, v1: 0, x2: dials.size, v2: 0 }, dT: { x1: dials.tempo, v1: 0, x2: dials.tempo, v2: 0 }, dL: { x1: dials.level, v1: 0, x2: dials.level, v2: 0 },
+      dsz: dials.size, dtp: dials.tempo, dlv: dials.level, dtm: 0, indSize: 0, T0: new Float32Array(NCH), A0: new Float32Array(NCH),
+      chOm: new Float32Array(NCH).fill(1), chZe: new Float32Array(NCH), chModOn: false, engW: 0, engNode: 0, engPrev: 0, engB: 1, engK: 0, rt: null,
+      imp: { slots: Array.from({ length: IMP_SLOTS }, () => ({ on: false, t: 0, end: 0, node: 0, amp: 0, amp1: 0, ampT: 0, dur: 0.7, speed: 1.35, a: 0, b: 0, c: 0, aT: 0, foot: -1, lift: 0, g: new Float32Array(NN) })),
+        X: new Float32Array(NCH), Y1: new Float32Array(NCH), Y2: new Float32Array(NCH), V1: new Float32Array(NCH), V2: new Float32Array(NCH), active: 0, tail: false, trunk: false, look: { on: false, t: 0, dur: 1.3, bi: 0, w: 0 } },
     };
     // individuality
     const vr = 0.4 + P.variation;
@@ -133,6 +187,8 @@ export function createEngine(THREE, { vocab } = {}) {
     P.shape = createShapeState(rng);
     P.arms = [createArmState(rng, 0), createArmState(rng, 1)]; P.deep = 0; P.zombieT = 0;
     for (const id of QUALITY_ORDER) if (Q[id].init) Q[id].init(P);
+    // a class member: same cues, own body (a slightly different size of movement), eyes on the soloist now and then
+    if (role === 'ensemble') P.indSize = 0.86 + 0.26 * rngW();
     rig.setupPerformer(P, figure);
     P.glowPush = makeGlowPush(P);
     for (const l of layers.values()) P.lay.set(l.id, { id: l.id, tgt: l.target, val: l.value, from: l.value, t: 0, dur: 1 });
@@ -146,7 +202,7 @@ export function createEngine(THREE, { vocab } = {}) {
   // Noise offsets, oscillator rates and the current pose stay, so nothing jumps; the change shows as new choices.
   function setSeed(id, seed) {
     const P = performers.get(id); if (!P) return;
-    P.seed = seed; P.rngSrc.g = makeRng(seed * 7919 + 13);
+    P.seed = seed; P.rngSrc.g = makeRng(seed * 7919 + 13); P.rngWSrc.g = makeRng(seed * 104729 + 71);
     const r = P.rng(); P.prefLimb = r < 0.38 ? 0 : r < 0.76 ? 1 : r < 0.88 ? 2 : 3;
     P.bias = ['upright', 'low', 'high', 'open'][Math.floor(P.rng() * 4)];
     P.shakeVariant = ['patFront', 'halfFold', 'toesArmUp', 'armsOut'][Math.floor(P.rng() * 4)];
@@ -197,6 +253,53 @@ export function createEngine(THREE, { vocab } = {}) {
     if (!VOC.has(id) || !Q[id] || !Q[id].accent) return;
     for (const P of performers.values()) Q[id].accent(P, 0.85);
   }
+  // ------------------------------------------------------------------ dials and impulses
+  function setDials({ size, tempo, level } = {}) {
+    if (typeof size === 'number' && isFinite(size)) dials.size = clamp(size, 0.5, 1.6);
+    if (typeof tempo === 'number' && isFinite(tempo)) dials.tempo = clamp(tempo, 0.6, 1.6);
+    if (typeof level === 'number' && isFinite(level)) dials.level = clamp(level, -1, 1);
+  }
+  function getDials() { return { size: dials.size, tempo: dials.tempo, level: dials.level }; }
+  function impulse(performerId, boneName, strength = 1) {
+    const P = performers.get(performerId); if (!P) return false;
+    let k = +strength; if (!isFinite(k)) k = 1; k = clamp(k, 0, 1.5);
+    if (k <= 0) return true;
+    const node = nodeOfBone(String(boneName == null ? '' : boneName)), I = P.imp, r = P.rngW;
+    // clicks on the same place while its impulse is still leaving add to it (bounded, eased in)
+    for (const S of I.slots) if (S.on && S.node === node && S.t < 0.3) { S.ampT = Math.min(1.35, S.ampT + 0.45 * k); return true; }
+    let S = null, busy = 0;
+    for (const x of I.slots) if (!x.on) { if (!S) S = x; } else busy++;
+    if (!S) { // all busy: the click joins the active impulse that started nearest to it
+      let best = null, bd = 1e9;
+      for (const x of I.slots) { const d = DIST[x.node * NN + node] + 0.5 * x.t; if (d < bd) { bd = d; best = x; } }
+      best.ampT = Math.min(1.35, best.ampT + 0.3 * k); return true;
+    }
+    k /= 1 + 0.2 * busy; // many at once: each one smaller
+    const kind = KIND[node], sd = SIDE[node], sgn = () => (r() < 0.5 ? -1 : 1);
+    let a, b, c;
+    if (kind >= 2 && kind <= 5) { b = (r() < 0.8 ? 1 : -0.6) * (0.8 + 0.4 * r()); a = (r() * 2 - 1) * 0.6; c = (r() * 2 - 1) * 0.7; }
+    else if (kind === 1) { b = 0.8 + 0.3 * r(); a = (r() * 2 - 1) * 0.6; c = (r() * 2 - 1) * 0.4; }
+    else if (kind === 8) { b = 0.8 + 0.3 * r(); a = sgn() * (0.35 + 0.25 * r()); c = sgn() * (0.25 + 0.25 * r()); } // the ankle rolls first
+    else if (kind >= 6) { b = 0.8 + 0.3 * r(); a = (r() * 2 - 1) * 0.4; c = (r() * 2 - 1) * 0.5; }
+    else if (node >= 7) { c = sgn() * (0.7 + 0.3 * r()); b = (r() * 2 - 1) * 0.6; a = (r() * 2 - 1) * 0.5; }
+    else { a = sgn() * (0.6 + 0.4 * r()); b = (r() * 2 - 1) * 0.7; c = (r() * 2 - 1) * 0.7; }
+    S.a = a; S.b = b; S.c = c;
+    // through the trunk the push becomes a side bend that opens the side it came from, a little lift and a turn
+    if (kind === 0) { S.aT = a; S.bT = b; } else { S.aT = -SG[sd] * (0.55 + 0.3 * Math.abs(b)) + 0.3 * a; S.bT = 0.35 * b; }
+    S.on = true; S.t = 0; S.node = node; S.amp = S.amp1 = S.ampT = k; S.dur = 0.62 + 0.12 * r(); S.speed = 1.25; S.foot = kind >= 7 ? sd : -1;
+    let far = 0;
+    for (let j = 0; j < NN; j++) {
+      const d = DIST[node * NN + j];
+      S.g[j] = d === 0 ? 1.45 : (0.5 + 0.6 * Math.exp(-d / 0.35)) * (DISTAL[j] ? 1.3 : 1);
+      if (d * S.speed > far) far = d * S.speed;
+    }
+    S.end = far + S.dur * 1.65 + 0.05; S.crest = node; S.crestK = 0;
+    I.active = 1;
+    if (kind !== 0) { // the eyes go to where it started (a look already under way keeps its weight and only changes target)
+      const Lk = I.look; Lk.t = Lk.on ? Math.min(Lk.t, 0.25) : 0; Lk.on = true; Lk.dur = 1.4; Lk.bi = BONE_INDEX[NODE_BONE[node]] ?? BONE_INDEX.head;
+    }
+    return true;
+  }
   function setThread(performerId, { target = null, hand = 'R', strength = 0.7 } = {}) {
     const P = performers.get(performerId); if (!P) return;
     const sides = hand === 'both' ? [0, 1] : hand === 'L' ? [0] : [1];
@@ -225,6 +328,7 @@ export function createEngine(THREE, { vocab } = {}) {
 
   function computeMods(P) {
     const M = P.mods;
+    P.engW = 0; // engines publishes it again below while it plays
     M.gesture = 0.36; M.gestureHands = 0.42; M.gestureFeet = 0.3; M.drift = 0.55; M.trail = 0.35; M.weightShift = 1;
     M.peelAllowed = 1; M.liftAllowed = 1; M.stepAllowed = 1; M.gazeHands = 0; M.gazeAway = 0; M.loose = 0;
     M.fleshGain = 0.3; M.fleshStiff = 1; M.fleshDamp = 1; M.zetaAdd = 0; M.stiff = 1; M.slowScale = 1; M.fastScale = 1;
@@ -237,6 +341,155 @@ export function createEngine(THREE, { vocab } = {}) {
     }
     M.loose = clamp(M.loose, 0, 1);
     M.fleshGain = clamp(M.fleshGain, 0, 2);
+    // level dial: low keeps the feet planted (no lifts, fewer heel peels, no steps); size scales the idle drift too
+    const lv = P.dlv;
+    if (lv < 0) { const lo = -lv; M.liftAllowed *= 1 - 0.85 * lo; M.peelAllowed *= 1 - 0.7 * lo; M.stepAllowed *= 1 - 0.9 * lo; M.travel *= 1 - 0.7 * lo; }
+    else if (lv > 0) M.travel *= 1 - 0.5 * lv; // high: the weight stays more over the feet
+    const sz = P.dsz * (P.indSize || 1);
+    if (sz !== 1) { M.drift *= sz; M.gesture *= sz; M.gestureHands *= sz; }
+  }
+
+  // Level dial, after the words: low sinks into deep knees with the pelvis back and the back folding forward over the
+  // thighs, the arms reaching toward the floor, the feet planted; high lengthens the legs and the spine, the arms reach up
+  // and now and then the heels rise onto the balls of the feet.
+  function levelPass(P) {
+    const lv = P.dlv, T = P.T, R = P.lvRel;
+    if (lv < 0) {
+      const lo = -lv;
+      T[PY] -= 0.13 * lo; T[PZ] -= 0.06 * lo;
+      T[T3(0, 0)] += 14 * lo; spreadSpine(T, 0, 30 * lo, 0, 0);      // the pelvis tips and the back folds over the thighs
+      T[T3(7, 0)] -= 9 * lo; T[T3(8, 0)] -= 6 * lo;                    // the neck stays long, the eyes ahead and down
+      for (let s = 0; s < 2; s++) {
+        const ue = ac(s, A.UEL), e = T[ue];
+        T[ue] -= 0.8 * lo * Math.max(0, e - 30);                       // raised arms come down: the hands go toward the floor
+        T[ue] += 10 * lo; T[ac(s, A.UAZ)] += (40 - T[ac(s, A.UAZ)]) * 0.35 * lo;
+        T[ac(s, A.EF)] -= 0.4 * lo * Math.max(0, T[ac(s, A.EF)] - 12);
+        T[ac(s, A.HANG)] *= 1 - 0.6 * lo;
+      }
+    }
+    if (lv > 0) {
+      const hi = lv;
+      T[PY] += 0.002 * hi; T[T3(7, 0)] -= 2 * hi; T[T3(9, 0)] -= 1.5 * hi; // long legs, a long neck (the back stays upright: arching moves the weight behind the heels)
+      for (let s = 0; s < 2; s++) {
+        const ue = ac(s, A.UEL);
+        T[ue] += 34 * hi * (1 - smoothstep(95, 150, T[ue]));       // the arms reach up
+        T[ac(s, A.CLA)] += 4 * hi; T[ac(s, A.EF)] -= 0.25 * hi * Math.max(0, T[ac(s, A.EF)] - 15);
+      }
+    }
+    // now and then the heels rise (high only); an episode in progress finishes smoothly when the dial moves away
+    if (lv > 0 || (R && R.on)) {
+      const r = P.rngW, Rr = R || (P.lvRel = { on: false, t: 0, wait: 1.5 + 2 * r(), dur: 2, amp: 0.5 });
+      const hi = Math.max(0, lv);
+      if (!Rr.on) { Rr.wait -= P.dtm * hi; if (Rr.wait <= 0 && !P.stepping && hi > 0.3) { Rr.on = true; Rr.t = 0; Rr.dur = 1.6 + 1.6 * r(); Rr.amp = 0.4 + 0.35 * r(); } }
+      if (Rr.on) {
+        Rr.t += P.dtm; const x = Rr.t / Rr.dur;
+        if (x >= 1) { Rr.on = false; Rr.wait = 2.5 + 4 * r(); }
+        else { const sn = Math.sin(Math.PI * x); T[REL] += Rr.amp * sn * sn * Math.max(0.3, hi) * P.mods.peelAllowed; }
+      }
+    }
+  }
+
+  // Engines: everything that plays is re-timed so it starts at the engine. The targets after the words are recorded
+  // (60 Hz) and each joint reads them back as they were a moment ago, later the farther the joint is from the engine
+  // (two engines blend while the engine moves, so no joint ever plays backward).
+  function retime(P) {
+    const w = P.engW, T = P.T;
+    let R = P.rt;
+    if (!R) R = P.rt = { buf: new Float32Array(RT_CAP * NRT), head: 0, count: 0, clock: 0, tNext: -1e9, i0: new Int32Array(2 * NN), fr: new Float32Array(2 * NN) };
+    if (!(w > 1e-4)) { R.count = 0; R.tNext = -1e9; return; }
+    R.clock += P.dtm;
+    if (R.tNext < -1e8) R.tNext = R.clock;
+    for (let g = 0; g < 8 && R.tNext <= R.clock; g++) {
+      const o = R.head * NRT, B = R.buf;
+      for (let i = 0; i < NRT; i++) B[o + i] = T[RT_CH[i]];
+      R.head = (R.head + 1) % RT_CAP; R.count = Math.min(RT_CAP, R.count + 1); R.tNext += RT_H;
+    }
+    if (R.tNext < R.clock - RT_H) R.tNext = R.clock;
+    const n0 = P.engNode, n1_ = P.engPrev, bs = P.engB, cnt = R.count;
+    for (let q = 0; q < 2; q++) {
+      const src = q ? n1_ : n0;
+      for (let j = 0; j < NN; j++) {
+        const x = Math.min(cnt - 1, DIST[src * NN + j] * RT_SPD / RT_H), i0 = Math.floor(x);
+        R.i0[q * NN + j] = ((R.head - 1 - i0) % RT_CAP + RT_CAP) % RT_CAP; R.fr[q * NN + j] = x - i0;
+      }
+    }
+    const B = R.buf;
+    for (let i = 0; i < NRT; i++) {
+      const j = RT_NODE[i];
+      let v = 0;
+      for (let q = 0; q < 2; q++) {
+        const wq = q ? 1 - bs : bs; if (wq < 1e-4) continue;
+        const p0 = R.i0[q * NN + j], f = R.fr[q * NN + j], p1 = (p0 - 1 + RT_CAP) % RT_CAP;
+        const a = B[p0 * NRT + i], b = f > 0 && cnt > 1 ? B[p1 * NRT + i] : a;
+        v += wq * (a + (b - a) * f);
+      }
+      const c = RT_CH[i];
+      T[c] += (v - T[c]) * w;
+    }
+  }
+
+  function impulsesTrunk(P) {
+    const I = P.imp; if (!I.trunk) return;
+    const T = P.T, Y2 = I.Y2;
+    for (let c = TR; c < TR + 30; c++) T[c] += Y2[c];
+  }
+
+  // Impulses: a movement starts at one bone and travels through the body graph (toward the center, then out through the
+  // other limbs), each joint later than the last and with a follow-through swing; the head looks at where it began.
+  function impulses(P) {
+    const I = P.imp;
+    if (!I.active && !I.tail && !I.look.on) { I.trunk = false; return; }
+    const X = I.X, T = P.T, dtm = P.dtm, peel = P.mods.peelAllowed;
+    let any = 0;
+    if (I.active || I.tail) {
+      X.fill(0);
+      for (const S of I.slots) {
+        if (!S.on) continue;
+        S.t += dtm;
+        if (S.t >= S.end) { S.on = false; continue; }
+        any++;
+        const ka = Math.min(1, dtm * 9); S.amp1 += (S.ampT - S.amp1) * ka; S.amp += (S.amp1 - S.amp) * ka; // added clicks raise it smoothly (two stages)
+        let best = 0, crest = S.node;
+        for (let j = 0; j < NN; j++) {
+          const g = S.g[j]; if (g <= 0) continue;
+          const tl = S.t - DIST[S.node * NN + j] * S.speed;
+          if (tl <= 0 || tl >= S.dur * 1.65) continue;
+          const p = pulse(tl, S.dur, 0.32) * g * S.amp;
+          if (KIND[j] === 0) nodeApply(X, j, S.aT * p, S.bT * p, S.c * p, IMP_TG[j], peel);
+          else nodeApply(X, j, S.a * p, S.b * p, S.c * p, 1, peel);
+          const m = Math.abs(p); if (m > best) { best = m; crest = j; }
+        }
+        // a foot that starts it leaves the floor a little, only when the weight is already on the other foot
+        if (S.foot >= 0) {
+          const tl = S.t, p = pulse(tl, S.dur * 1.4, 0.2) * S.amp;
+          if (p > 0 && P.gate[S.foot] > 0.9) X[lc(S.foot, L.LIFT)] += 0.035 * p * P.mods.liftAllowed;
+          X[WS] += SG[1 - S.foot] * 0.5 * Math.max(0, pulse(tl + 0.15, S.dur * 1.6, 0)) * S.amp;
+        }
+        S.crest = crest; S.crestK = best;
+      }
+      // a heel only peels and a foot only lifts while the other foot is flat and no step is under way
+      for (let s = 0; s < 2; s++) {
+        const o = P.st.feet[1 - s], k = P.stepping ? 0 : clamp(1 - o.peel / 6, 0, 1) * clamp(1 - o.lift / 0.006, 0, 1);
+        X[lc(s, L.PEEL)] *= k; X[lc(s, L.LIFT)] *= k;
+      }
+      // the sum saturates softly per channel, then passes two critically damped stages (about 0.06 s): overlapping and merged
+      // clicks never jerk. The trunk part goes in after the spine follower chain (impulsesTrunk): the impulse already travels
+      // along the spine on its own timing, and the chain would hand most of it to the segment above.
+      const sz = P.dsz * (P.indSize || 1), Y1 = I.Y1, Y2 = I.Y2, V1 = I.V1, V2 = I.V2, w = 32, e = Math.exp(-w * P.dt), h = P.dt;
+      let rest = 0;
+      for (let c = 0; c < NCH; c++) {
+        const x = X[c] === 0 ? 0 : IMP_CAP[c] * Math.tanh(X[c] * sz / IMP_CAP[c]);
+        if (x === 0 && Y2[c] === 0 && Y1[c] === 0 && V1[c] === 0 && V2[c] === 0) continue;
+        let d = Y1[c] - x, q = (V1[c] + w * d) * h; Y1[c] = x + (d + q) * e; V1[c] = (V1[c] - w * q) * e;
+        d = Y2[c] - Y1[c]; q = (V2[c] + w * d) * h; Y2[c] = Y1[c] + (d + q) * e; V2[c] = (V2[c] - w * q) * e;
+        if (x === 0 && Math.abs(Y2[c]) < 1e-5 && Math.abs(Y1[c]) < 1e-5) { Y1[c] = Y2[c] = V1[c] = V2[c] = 0; continue; }
+        rest++;
+        if (c >= TR + 30 || c < TR) T[c] += Y2[c];
+      }
+      I.active = any; I.tail = rest > 0; I.trunk = rest > 0;
+    } else I.trunk = false;
+    const Lk = I.look;
+    if (Lk.on) { Lk.t += dtm; if (Lk.t >= Lk.dur) Lk.on = false; Lk.w = Lk.on ? smoothstep(0, 0.25, Lk.t) * (1 - smoothstep(Lk.dur - 0.6, Lk.dur, Lk.t)) : 0; }
   }
 
   function threads(P) {
@@ -520,7 +773,7 @@ export function createEngine(THREE, { vocab } = {}) {
     const chestQ = P.wq[BONE_INDEX.spine06], head = P.wp[BONE_INDEX.head];
     if (G.timer <= 0) {
       G.timer = 1.2 + rng() * 2.6;
-      const pHands = 0.14 + 0.4 * M.gazeHands, pOther = others ? 0.12 : 0, pFloor = 0.05;
+      const pHands = 0.14 + 0.4 * M.gazeHands, pOther = others ? (P.role === 'ensemble' ? 0.3 : 0.12) : 0, pFloor = 0.05;
       const r = rng();
       if (r < pHands) { G.mode = 1; G.hand = rng() < 0.5 ? 0 : 1; G.timer *= 0.7; }
       else if (r < pHands + pOther) G.mode = 3;
@@ -530,13 +783,15 @@ export function createEngine(THREE, { vocab } = {}) {
         _v.set(0, 0, 1).applyQuaternion(chestQ);
         const yaw0 = Math.atan2(_v.x, _v.z) + (rng() * 2 - 1) * 1.3;
         const d = 3.5 + rng() * 3, hgt = 1.45 + rng() * 0.55 + 0.4 * (P.lv.float || 0);
-        G.x = Math.sin(yaw0) * d; G.z = Math.cos(yaw0) * d; G.y = hgt;
+        G.x = Math.sin(yaw0) * d; G.z = Math.cos(yaw0) * d; G.y = hgt + (P.dlv < 0 ? 0.9 * P.dlv : 0.35 * P.dlv);
       }
       if (G.mode === 2) { _v.set(0, 0, 1).applyQuaternion(chestQ); const y = Math.atan2(_v.x, _v.z) + (rng() - 0.5); G.x = Math.sin(y) * 3.2; G.z = Math.cos(y) * 3.2; G.y = 0; }
     }
     let tx = G.x, ty = G.y, tz = G.z;
     if (G.mode === 1) { const h = P.wp[BONE_INDEX[G.hand ? 'hand_R' : 'hand_L']]; tx = h.x; ty = h.y; tz = h.z; }
     else if (G.mode === 3 && others) { tx = others.x; ty = others.y; tz = others.z; }
+    const Lk = P.imp.look; // an impulse: the eyes go to where it started
+    if (Lk.w > 0) { const b = P.wp[Lk.bi]; tx += (b.x - tx) * Lk.w; ty += (b.y - ty) * Lk.w; tz += (b.z - tz) * Lk.w; }
     _v.set(tx - head.x, ty - head.y - 0.08, tz - head.z).applyQuaternion(_q.copy(chestQ).invert());
     let yaw = Math.atan2(_v.x, _v.z) * R2D, pitch = Math.atan2(-_v.y, Math.hypot(_v.x, _v.z)) * R2D;
     if (_v.z < -0.2 && Math.abs(yaw) > 100) yaw = Math.sign(yaw) * 75; // never try to look straight behind
@@ -560,7 +815,7 @@ export function createEngine(THREE, { vocab } = {}) {
   // baseline per channel) pass straight through. A wave started low travels up through the chest, neck and head as
   // one connected motion, and the head follows the chest.
   function trunkChain(P) {
-    const T = P.T, C = P.chain, M = P.mods, dt = P.dt;
+    const T = P.T, C = P.chain, M = P.mods, dt = P.dt, eW = P.engW > 1e-4 ? P.engW : 0, eK = P.engK;
     if (!C.init) { for (let c = 0; c < 30; c++) C.b[c] = T[c]; C.init = true; }
     const aB = 1 - Math.exp(-dt / 1.0), aF = 1 - Math.exp(-dt / (0.05 * M.chainTau));
     for (let k = 0; k < 3; k++) {
@@ -571,6 +826,13 @@ export function createEngine(THREE, { vocab } = {}) {
         if (i > 0) {
           const beta = Math.min(0.9, CHAIN_BETA[i] * M.chain), inh = (i === 1 ? M.pelvisCouple : 1) * C.f2[c - 3];
           dyn = (1 - beta) * dyn + beta * inh;
+          if (!eW) T[c] = C.b[c] + dyn;
+        }
+        if (eW) { // engines: below the engine the segments take their moving part from the segment above (last frame)
+          if (i < eK) {
+            const wD = eW * Math.min(1, eK - i), bD = Math.min(0.9, CHAIN_BETA_DN[i] * M.chain);
+            dyn += ((1 - bD) * (T[c] - C.b[c]) + bD * C.f2[c + 3] - dyn) * wD;
+          }
           T[c] = C.b[c] + dyn;
         }
         C.f1[c] += (dyn - C.f1[c]) * aF; C.f2[c] += (C.f1[c] - C.f2[c]) * aF;
@@ -616,6 +878,8 @@ export function createEngine(THREE, { vocab } = {}) {
       om[c] = G_OM[g] * (1 + (M.stiff - 1) * G_STIFF[g]);
       ze[c] = Math.max(0.2, G_ZE[g] * (1 - 0.68 * M.loose * G_LOOSE[g]) + M.zetaAdd * G_LOOSE[g]);
     }
+    if (P.chModOn) { const cO = P.chOm, cZ = P.chZe; for (let c = 0; c < NCH; c++) { om[c] *= cO[c]; ze[c] += cZ[c]; } }
+    if (P.dtp !== 1) { const k = Math.pow(P.dtp, 0.4); for (let c = 0; c < NCH; c++) if (G_STIFF[CH_G[c]] === 1) om[c] *= k; } // a faster tempo is a quicker body (the balance springs stay)
     const dt = P.dt, n = Math.max(1, Math.ceil(dt * 240)), h = dt / n;
     for (let k = 0; k < n; k++) {
       for (let c = 0; c < NCH; c++) {
@@ -764,6 +1028,10 @@ export function createEngine(THREE, { vocab } = {}) {
   // ------------------------------------------------------------------ main
   function poseOne(P, dt, others) {
     P.dt = dt;
+    // dials, eased per performer; dtm is the movement clock (tempo) for the event schedulers
+    P.dsz = easeDial(P.dS, dials.size, dt); P.dtp = easeDial(P.dT, dials.tempo, dt); P.dlv = easeDial(P.dL, dials.level, dt);
+    P.dtm = dt * P.dtp;
+    if (P.chModOn) { P.chOm.fill(1); P.chZe.fill(0); P.chModOn = false; }
     // personal layer values
     for (const pl of P.lay.values()) {
       pl.t += dt;
@@ -773,7 +1041,8 @@ export function createEngine(THREE, { vocab } = {}) {
     P.floatBoost = Math.max(0, P.floatBoost - dt / 6);
     computeMods(P);
     const M = P.mods;
-    P.dts = dt * P.tempo * M.slowScale; P.dtf = dt * P.tempo * M.fastScale;
+    P.dts = dt * P.tempo * M.slowScale * P.dtp; P.dtf = dt * P.tempo * M.fastScale * P.dtp;
+    const sz = P.dsz * (P.indSize || 1), shSz = sz === 1 ? 1 : 1 + 0.5 * (sz - 1);
     P.ts += P.dts; P.tf += P.dtf;
     const T = P.T;
     T.set(BASE); P.ACC.fill(0); P.deep = 0;
@@ -805,26 +1074,40 @@ export function createEngine(THREE, { vocab } = {}) {
     const amtT = 0.45 + 0.55 * inten, armAmt = 0.3 + 0.7 * Math.pow(inten, 1.4);
     P.shapeAmt += (amtT - P.shapeAmt) * Math.min(1, P.dts * 0.7);
     const cur = P.shape.cur, amt = P.shapeAmt;
-    for (let c = 0; c < NCH; c++) T[c] += cur[c] * (c === GW || c === ac(0, A.HANG) || c === ac(1, A.HANG) ? Math.min(1, amt * 1.4) : amt);
+    for (let c = 0; c < NCH; c++) T[c] += cur[c] * (c === GW || c === ac(0, A.HANG) || c === ac(1, A.HANG) ? Math.min(1, amt * 1.4) : amt) * (SH_FIX[c] ? 1 : shSz);
     // each arm's own posture, unless the body shape owns the arms (folds, V up, side bend...)
     updateArms(P, P.dts / M.holdMul, armPrefs);
     const free = 1 - P.shape.own;
-    for (let s = 0; s < 2; s++) { const ap = P.arms[s].cur, o = ac(s, 0); for (let k = 0; k < ARMN; k++) T[o + k] += free * armAmt * ap[k]; }
+    for (let s = 0; s < 2; s++) { const ap = P.arms[s].cur, o = ac(s, 0); for (let k = 0; k < ARMN; k++) T[o + k] += free * armAmt * ap[k] * shSz; }
     // always-on layer
     baseLayer(P);
-    // generators
+    // generators (size scales what they add; with engines playing, the snake and the engine run after the re-timing,
+    // since they already start at the engine)
+    if (sz !== 1) { P.T0.set(T); P.A0.set(P.ACC); P.deep0 = P.deep; }
+    const eng = P.engW > 1e-4;
     for (const id of QUALITY_ORDER) {
       const q = Q[id];
       let v = P.lv[id] || 0;
       if (id === 'float') v = Math.max(v, 0.15 + P.floatBoost);
+      if (eng && (id === 'snake' || id === 'engines')) { if (q.always) q.always(P); continue; }
       if (q.gen && v > 0.001) q.gen(P, v * M.genGain);
       if (q.always) q.always(P);
+    }
+    if (eng || P.rt) retime(P);
+    if (eng) for (const id of ['snake', 'engines']) { const v = P.lv[id] || 0; if (Q[id].gen && v > 0.001) Q[id].gen(P, v * M.genGain); }
+    if (sz !== 1) {
+      const T0 = P.T0, A0 = P.A0, Ac = P.ACC;
+      for (let c = 0; c < NCH; c++) { const f = 1 + (sz - 1) * SZ_K[c]; T[c] = T0[c] + (T[c] - T0[c]) * f; Ac[c] = A0[c] + (Ac[c] - A0[c]) * f; }
+      P.deep = P.deep0 + (P.deep - P.deep0) * sz;
     }
     threads(P);
     coordinate(P);
     for (const id of QUALITY_ORDER) { const q = Q[id], v = P.lv[id] || 0; if (q.post && v > 0.001) q.post(P, v); }
+    if (P.dlv !== 0 || P.lvRel) levelPass(P);
+    impulses(P);
     stance(P);
     trunkChain(P);
+    impulsesTrunk(P);
     gaze(P, others);
     followThrough(P);
     springs(P);
@@ -850,10 +1133,17 @@ export function createEngine(THREE, { vocab } = {}) {
     for (const P of performers.values()) {
       for (const pl of P.lay.values()) if (!layers.has(pl.id) && pl.tgt <= 0 && pl.t >= pl.dur) { P.lay.delete(pl.id); P.lv[pl.id] = 0; }
     }
-    // where are the other performers (for an occasional glance)? use the first other one, in this performer's local space
+    // where are the other performers (for an occasional glance)? use the first other one, in this performer's local space;
+    // a class member looks at the soloist's head
+    let solo = null;
+    for (const O of performers.values()) if (O.role === 'soloist') { solo = O; break; }
     for (const P of performers.values()) {
       let others = null;
-      for (const O of performers.values()) {
+      if (P.role === 'ensemble' && solo && solo !== P && solo.figure.object3d && P.figure.object3d && solo.wp) {
+        solo.figure.object3d.updateWorldMatrix?.(true, false); P.figure.object3d.updateWorldMatrix?.(true, false);
+        _v2.copy(solo.wp[BONE_INDEX.head]); solo.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2);
+        others = _v2;
+      } else for (const O of performers.values()) {
         if (O === P || !O.figure.object3d || !P.figure.object3d) continue;
         O.figure.object3d.updateWorldMatrix?.(true, false); P.figure.object3d.updateWorldMatrix?.(true, false);
         _v2.set(0, 1.6, 0); O.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2);
@@ -878,6 +1168,7 @@ export function createEngine(THREE, { vocab } = {}) {
     const out = P.glowOut; out.length = 0;
     P.glowN = 0;
     const push = P.glowPush;
+    if (P.imp.active) for (const S of P.imp.slots) if (S.on && S.crestK > 0.05 && P.glowN < 3) push(NODE_BONE[S.crest], 0, 0, 0, 0.07, Math.min(1, 0.4 + S.crestK));
     const ls = getLayersCached();
     for (let i = ls.length - 1; i >= 0 && P.glowN < 8; i--) {
       const id = ls[i].id, q = Q[id]; if (!q || !q.glow) continue;
@@ -911,8 +1202,9 @@ export function createEngine(THREE, { vocab } = {}) {
   // debug view for the harness (not part of the contract)
   function debug(performerId) {
     const P = performers.get(performerId); if (!P) return null;
-    return { comD: P.comD, gate: P.gate, com: P.com, balCorr: P.balCorr, fn: P.fn, fx: P.fx, fz: P.fz, crel: P.crel, C: P.C, T: P.T, arms: P.arms.map(a => a.name), zombieHits: P.zombieHits || 0, own: P.shape.own, feet: P.st.feet, plants: P.feet, ballW: P.ballW, heelW: P.heelW, airborne: P.airborne, stepping: P.stepping, shape: P.shape.name, shapeAmt: P.shapeAmt, peelGate: P.peelGate, reqPeel: P.reqPeel, collide: P.collide, reachDrop: P.reachDrop, lv: P.lv, bias: P.bias, tempo: P.tempo };
+    return { comD: P.comD, gate: P.gate, com: P.com, balCorr: P.balCorr, fn: P.fn, fx: P.fx, fz: P.fz, crel: P.crel, C: P.C, T: P.T, arms: P.arms.map(a => a.name), zombieHits: P.zombieHits || 0, own: P.shape.own, feet: P.st.feet, plants: P.feet, ballW: P.ballW, heelW: P.heelW, airborne: P.airborne, stepping: P.stepping, shape: P.shape.name, shapeAmt: P.shapeAmt, peelGate: P.peelGate, reqPeel: P.reqPeel, collide: P.collide, reachDrop: P.reachDrop, lv: P.lv, bias: P.bias, tempo: P.tempo,
+      dials: { size: P.dsz, tempo: P.dtp, level: P.dlv }, engW: P.engW, engNode: P.engNode, impActive: P.imp.active, role: P.role };
   }
 
-  return { addPerformer, removePerformer, setSeed, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, debug };
+  return { addPerformer, removePerformer, setSeed, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, setDials, getDials, impulse, debug };
 }

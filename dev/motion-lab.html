@@ -22,7 +22,9 @@
 // the trunk, limbs and foot contact points, and computes engine-agnostic metrics (dev/lab/metrics.js).
 // Driven by dev/motion-lab.mjs through window.runScenario(spec); open by hand with ?run=snake:0.8 to see one scenario.
 // spec = { name, seed=7, warmup=8, duration=30, layers: {id: v}, events: [{ t, set: {id: v} } | { t, accent: id } | { t, releaseAll: true }],
-//          dtSeq: 'edge' (variable dt sequence) | undefined, ablate: [qualityId] (that quality's generator switched off) }
+//          dtSeq: 'edge' (variable dt sequence) | undefined, ablate: [qualityId] (that quality's generator switched off),
+//          dials: { size, tempo, level } (set before the performers are added), events also { t, dials } | { t, impulse: { bone, strength, who } },
+//          ensemble: n (n class members added behind the soloist), track: index of the performer recorded (0 = soloist) }
 import * as THREE from 'three';
 import { createEngine } from '../src/motion/engine.js';
 import { buildSkeleton, BONES, BONE_BY_NAME, BONE_INDEX, LANDMARKS } from '../src/skeleton.js';
@@ -76,36 +78,57 @@ function dtSequence(spec) {
 }
 
 const _p = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _v = new THREE.Vector3();
+const ENS_POS = [[-1.3, -1.2], [1.3, -1.2], [-2.5, -2.3], [0, -2.5], [2.5, -2.3], [-1.3, -3.6], [1.3, -3.6]]; // class members behind the soloist
 function runScenario(spec) {
   spec = { seed: 7, warmup: 8, duration: 30, layers: {}, events: [], ...spec };
   const saved = [];
   if (spec.ablate && Q) for (const id of spec.ablate) if (Q[id]) { saved.push([id, Q[id].gen]); Q[id].gen = null; }
   try {
-    const eng = createEngine(THREE, { vocab: VOCAB });
-    const fig = makeRig();
-    const id = eng.addPerformer(fig, { seed: spec.seed, role: 'soloist', variation: 0.5 });
-    for (const [k, v] of Object.entries(spec.layers)) eng.setLayer(k, v);
+    const world = () => {
+      const eng = createEngine(THREE, { vocab: VOCAB });
+      if (spec.dials && eng.setDials) eng.setDials(spec.dials);
+      const fig0 = makeRig();
+      const id0 = eng.addPerformer(fig0, { seed: spec.seed, role: 'soloist', variation: 0.5 });
+      const figs = [fig0], ids = [id0];
+      for (let i = 0; i < (spec.ensemble || 0); i++) {
+        const f2 = makeRig(), [x, z] = ENS_POS[i % ENS_POS.length]; f2.object3d.position.set(x, 0, z); f2.object3d.updateMatrixWorld(true);
+        ids.push(eng.addPerformer(f2, { seed: spec.seed + 101 * (i + 1), role: 'ensemble', variation: 0.5 })); figs.push(f2);
+      }
+      return { eng, figs, ids };
+    };
+    const { eng, figs, ids } = world();
+    // pair: a twin world with the same events minus the impulses, so an impulse's effect is the difference between the two
+    const twin = spec.pair ? world() : null;
+    const fig = figs[spec.track || 0], id = ids[spec.track || 0];
+    for (const [k, v] of Object.entries(spec.layers)) { eng.setLayer(k, v); if (twin) twin.eng.setLayer(k, v); }
     const evs = spec.events.slice().sort((a, b) => a.t - b.t);
     const { seq, seg, total } = dtSequence(spec);
     const t0 = spec.dtSeq === 'edge' ? 0 : spec.warmup;
     const nFrames = seq ? seq.length : Math.round(total * 60);
     const cap = nFrames + 2;
     const rec = { NB, NP, N: 0, t: new Float64Array(cap), dtIn: new Float64Array(cap), qL: new Float64Array(cap * NB * 4), qW: new Float64Array(cap * NB * 4),
-      p: new Float64Array(cap * NB * 3), pts: new Float64Array(cap * NP * 3), com: new Float64Array(cap * 3), restPts,
+      p: new Float64Array(cap * NB * 3), qL2: twin ? new Float64Array(cap * NB * 4) : null, pts: new Float64Array(cap * NP * 3), com: new Float64Array(cap * 3), restPts,
       axes: TI.map(i => BONES[i].axes), limits: TI.map(i => BONES[i].limits), nan: 0, events: [], segments: seg || null,
       knuck: ['hand_L', 'hand_R'].map(n => { const b = BONE_BY_NAME[n], l = b.length + 0.05; return [b.dir[0] * l, b.dir[1] * l, b.dir[2] * l]; }), headPt: [0, 0.085, 0.03], // knuckle point and head point of rig.js (hand bone local, head bone local)
-      dbg: eng.debug ? { switches: [], names: [], lat: Array.from({ length: 10 }, () => []) } : null };
-    let simT = 0, ei = 0, lastShape = null, lastArms = null, hash = 0;
+      dbg: eng.debug ? { switches: [], names: [], lat: Array.from({ length: 10 }, () => []) } : null, impulses: [], origin: [fig.object3d.position.x, fig.object3d.position.z] };
+    let simT = 0, ei = 0, lastShape = null, lastArms = null, hash = 0, upd = 0;
     for (let f = 0; f < nFrames; f++) {
       while (ei < evs.length && evs[ei].t <= simT + 1e-9) {
         const e = evs[ei++];
-        if (e.set) for (const [k, v] of Object.entries(e.set)) eng.setLayer(k, v);
-        if (e.accent) eng.accent(e.accent);
-        if (e.releaseAll) eng.releaseAll();
-        rec.events.push({ t: simT, label: e.label || (e.accent ? '!' + e.accent : e.releaseAll ? 'releaseAll' : Object.entries(e.set).map(([k, v]) => `${k}:${v}`).join(',')) });
+        for (const E of twin ? [eng, twin.eng] : [eng]) {
+          if (e.set) for (const [k, v] of Object.entries(e.set)) E.setLayer(k, v);
+          if (e.accent) E.accent(e.accent);
+          if (e.releaseAll) E.releaseAll();
+          if (e.dials) E.setDials(e.dials);
+        }
+        let ok = null;
+        if (e.impulse) { ok = eng.impulse(e.impulse.who != null ? e.impulse.who : id, e.impulse.bone, e.impulse.strength ?? 1); if (simT >= t0 - 1e-9) rec.impulses.push({ t: simT, bone: e.impulse.bone, ok }); }
+        const label = e.label || (e.accent ? '!' + e.accent : e.releaseAll ? 'releaseAll' : e.dials ? 'dials ' + Object.entries(e.dials).map(([k, v]) => `${k}:${v}`).join(',')
+          : e.impulse ? `impulse ${e.impulse.bone}${ok === false ? ' (refused)' : ''}` : Object.entries(e.set).map(([k, v]) => `${k}:${v}`).join(','));
+        if (!(e.impulse && e.quiet)) rec.events.push({ t: simT, label });
       }
       const dtIn = seq ? seq[f] : 1 / 60, dt = Math.min(Math.max(dtIn, 0), 1 / 20);
-      eng.update(dtIn, simT); simT += dt;
+      const tu = performance.now(); eng.update(dtIn, simT); upd += performance.now() - tu; if (twin) twin.eng.update(dtIn, simT); simT += dt;
       if (simT < t0 - 1e-9) continue;
       const k = rec.N++; rec.t[k] = simT; rec.dtIn[k] = dtIn;
       fig.object3d.updateMatrixWorld(true);
@@ -114,6 +137,7 @@ function runScenario(spec) {
         rec.qL.set([ql.x, ql.y, ql.z, ql.w], (k * NB + b) * 4);
         bone.matrixWorld.decompose(_p, _q, _s);
         rec.qW.set([_q.x, _q.y, _q.z, _q.w], (k * NB + b) * 4); rec.p.set([_p.x, _p.y, _p.z], (k * NB + b) * 3);
+        if (twin) { const q2 = twin.figs[spec.track || 0].bones[TI[b]].quaternion; rec.qL2.set([q2.x, q2.y, q2.z, q2.w], (k * NB + b) * 4); }
         if (!isFinite(ql.x + ql.y + ql.z + ql.w + _p.x + _p.y + _p.z)) rec.nan++;
         hash = (hash + ql.x * (b + 1) * 31 + ql.w * 7 + _p.y * 13) % 1e6;
       }
@@ -139,6 +163,8 @@ function runScenario(spec) {
     rec.hash = +hash.toFixed(6);
     const res = computeMetrics(rec, spec);
     res.spec = spec;
+    res.perf = { performers: ids.length, msPerFrame: +(upd / nFrames).toFixed(4), msPerPerformer: +(upd / nFrames / ids.length).toFixed(4) };
+    if (eng.getDials) res.dialsEnd = eng.getDials();
     if (rec.dbg && rec.dbg.lat[0].length !== res._plot.t.length) res._plot.dbgLat = null;
     window.__lastRec = rec;
     window.__results[spec.name] = res;

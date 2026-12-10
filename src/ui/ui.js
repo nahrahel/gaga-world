@@ -9,10 +9,12 @@
 import { createTeacher } from './teacher.js';
 import * as VOCAB_MODULE from '../vocab.js';
 import { parseTranscript, SAMPLE_TRANSCRIPT } from '../transcript.js';
+import { createExtras } from './extras.js';
 
 const APP_NAME = ['Gaga', 'World'];
 const STORE_KEY = 'gaga-world:settings:v1';
 const COACH_KEY = 'gaga-world:coach:v1';
+let prefMaterial = null;
 const DEFAULTS = Object.freeze({ sensationMap: false, sound: true, volume: 0.7, material: 'charcoal', quality: 'high' });
 
 const REGION_ORDER = ['center', 'pelvis', 'spine', 'extremities', 'flesh', 'texture', 'whole'];
@@ -113,6 +115,13 @@ const ICONS = {
   minus: '<path d="M4.6 10h10.8"/>',
   chev: '<path d="M5.6 8 10 12.4 14.4 8"/>',
   chevup: '<path d="M5.6 12 10 7.6l4.4 4.4"/>',
+  place: '<path d="M10 17.2s5.4-4.6 5.4-8.8a5.4 5.4 0 0 0-10.8 0c0 4.2 5.4 8.8 5.4 8.8z"/><circle class="f" cx="10" cy="8.4" r="1.7"/>',
+  camera: '<path d="M3 6.8h2.9l1.3-2h5.6l1.3 2H17a.5.5 0 0 1 .5.5v8.2a.5.5 0 0 1-.5.5H3a.5.5 0 0 1-.5-.5V7.3A.5.5 0 0 1 3 6.8z"/><circle cx="10" cy="11.2" r="2.7"/>',
+  replay: '<path d="M4 10a6 6 0 1 0 1.9-4.4"/><path d="M3.8 3.6v3.6h3.6"/><path d="M10 7v3.2l2 1.3"/>',
+  echoes: '<circle cx="4.6" cy="10" r="2.3" opacity=".3"/><circle cx="10" cy="10" r="2.3" opacity=".6"/><circle class="f" cx="15.4" cy="10" r="2.3"/>',
+  link: '<path d="M8.4 11.6a3 3 0 0 0 4.2 0l2.6-2.6a3 3 0 0 0-4.2-4.2l-.9.9"/><path d="M11.6 8.4a3 3 0 0 0-4.2 0L4.8 11a3 3 0 0 0 4.2 4.2l.9-.9"/>',
+  loop: '<path d="M4 9.2V8a2 2 0 0 1 2-2h8.4M12 3.6 14.6 6 12 8.4M16 10.8V12a2 2 0 0 1-2 2H5.6M8 16.4 5.4 14 8 11.6"/>',
+  down: '<path d="M10 3.6v9M6.2 9.2 10 13l3.8-3.8M4 16.4h12"/>',
 };
 const svg = (name) => `<svg class="ico" viewBox="0 0 20 20" focusable="false" aria-hidden="true">${ICONS[name] || ''}</svg>`;
 function icon(name, cls = '') {
@@ -226,6 +235,7 @@ export function createUI(opts = {}) {
   const comparison = Array.isArray(opts.comparison || VOCAB_MODULE.GAGA_VS_CLASS) ? (opts.comparison || VOCAB_MODULE.GAGA_VS_CLASS) : [];
   const bus = emitter();
   const settings = loadSettings();
+  prefMaterial = settings.material;
   const byId = new Map(vocab.map((v) => [v.id, v]));
   const keyMap = new Map(vocab.filter((v) => v.key != null && v.key !== '').map((v) => [String(v.key), v]));
   const views = Array.isArray(cameras?.studyViews) && cameras.studyViews.length ? cameras.studyViews : FALLBACK_VIEWS;
@@ -306,11 +316,18 @@ export function createUI(opts = {}) {
   function setSetting(key, value, force = false) {
     if (settings[key] === value && !force) return;
     settings[key] = value;
+    if (key === 'material') prefMaterial = value;
     applySetting(key);
-    store.set(STORE_KEY, JSON.stringify(settings));
+    store.set(STORE_KEY, JSON.stringify(prefMaterial && key !== 'material' ? { ...settings, material: prefMaterial } : settings));
     syncSettingsUI();
     bus.emit('settings', settings, key);
   }
+
+  // Wave 4 controls (places, dials, echoes, replay, photo, share, touch hints), built in extras.js
+  const x = app ? safe(() => createExtras({
+    host, chrome, app, el, icon, svg, store, safe, toast, fmtTime, reduced, compact, bus,
+    showPanel: (n) => showPanel(n), closePanels: (n) => closePanels(n), togglePanel: (n) => togglePanel(n), queueInsets: () => queueInsets(),
+  })) : null;
 
   // =================================================================================================
   // Entry: three ways in
@@ -372,7 +389,7 @@ export function createUI(opts = {}) {
   const helpBtn = el('button', { class: 'btn-icon', type: 'button', 'aria-label': 'Keyboard shortcuts', 'data-tip': 'Keyboard shortcuts. Press ? at any time.', onclick: () => togglePanel('help') }, el('span', { class: 'qmark', 'aria-hidden': 'true', text: '?' }));
   const topbar = el('header', { class: 'topbar' },
     el('div', { class: 'brand', 'aria-label': APP_NAME.join(' ') }, el('span', { class: 'brand-a', text: APP_NAME[0] }), el('span', { class: 'brand-b', text: APP_NAME[1] })),
-    el('div', { class: 'top-actions' }, classBtn, aboutBtn, el('span', { class: 'vrule', 'aria-hidden': 'true' }), setBtn, helpBtn));
+    el('div', { class: 'top-actions' }, classBtn, aboutBtn, el('span', { class: 'vrule', 'aria-hidden': 'true' }), x?.placeBtn, x?.photoBtn, el('span', { class: 'vrule', 'aria-hidden': 'true' }), setBtn, helpBtn));
   chrome.append(topbar);
 
   // =================================================================================================
@@ -388,7 +405,7 @@ export function createUI(opts = {}) {
     el('span', { class: 'stack-hint', text: 'Add a word from the list to start the first layer.' }));
   const releaseAll = el('button', { class: 'btn-text', type: 'button', 'data-tip': 'Let every layer go. Each fades at its own pace and the body returns to breathing.', onclick: () => safe(() => engine?.releaseAll?.()) }, 'Release all');
   const stack = el('aside', { class: 'stack panel', 'aria-label': 'Now in the body' }, stackHead,
-    el('div', { class: 'stack-body' }, stackEmpty, stackList, el('div', { class: 'stack-foot' }, el('span', { class: 'stack-note', text: 'Each word stacks on the ones before.' }), releaseAll)));
+    el('div', { class: 'stack-body' }, stackEmpty, stackList, el('div', { class: 'stack-foot' }, el('span', { class: 'stack-note', text: 'Each word stacks on the ones before.' }), releaseAll)), x?.bodySection);
   chrome.append(stack);
   function setStackFolded(f) { stack.classList.toggle('is-folded', f); stackHead.setAttribute('aria-expanded', f ? 'false' : 'true'); queueInsets(); }
   if (compact()) setStackFolded(true);
@@ -880,7 +897,7 @@ export function createUI(opts = {}) {
   // Study bar (bottom centre): pause, step, speed, angle, trails, sensation map
   // =================================================================================================
   const hasApp = !!app;
-  const pauseBtn = el('button', { class: 'sb-btn', type: 'button', disabled: !hasApp || null, 'aria-label': 'Pause', onclick: () => setPaused(!study.paused) }, icon('pause'));
+  const pauseBtn = el('button', { class: 'sb-btn', type: 'button', disabled: !hasApp || null, 'aria-label': 'Pause', onclick: () => (x?.replayActive() ? x.replayPlayPause() : setPaused(!study.paused)) }, icon('pause'));
   const stepBtn = el('button', { class: 'sb-btn', type: 'button', disabled: !hasApp || null, 'aria-label': 'Step one frame', 'data-tip': 'Step forward one frame. Pauses first if needed. Period key.', onclick: () => stepFrame() }, icon('step'));
   const speedBtns = SPEEDS.map(([val, label, name]) => {
     const b = el('button', { class: 'sb-seg', type: 'button', role: 'radio', 'aria-checked': 'false', disabled: !hasApp || null, 'aria-label': name, 'data-tip': `${name}. Slows the dancer only; the camera and the class keep their pace. [ and ] change speed.`, onclick: () => setSpeed(val) }, label);
@@ -911,8 +928,8 @@ export function createUI(opts = {}) {
     queueInsets();
   }
   const studybar = el('div', { class: 'studybar panel', role: 'toolbar', 'aria-label': 'Study controls' },
-    pauseBtn, stepBtn, el('span', { class: 'sb-rule' }), speedSeg, el('span', { class: 'sb-rule' }), viewBtn, el('span', { class: 'sb-rule' }), trailsBtn, mapBtn);
-  chrome.append(legend, studybar);
+    pauseBtn, stepBtn, el('span', { class: 'sb-rule' }), speedSeg, el('span', { class: 'sb-rule' }), viewBtn, el('span', { class: 'sb-rule' }), trailsBtn, x?.echoesBtn, mapBtn, x ? el('span', { class: 'sb-rule' }) : null, x?.replayBtn);
+  chrome.append(legend, studybar, x?.replayBar, x?.placePop);
 
   const viewBtns = new Map();
   const viewsPop = el('div', { class: 'pop views', role: 'dialog', 'aria-label': 'Angle and ways to watch', tabindex: '-1' },
@@ -939,6 +956,7 @@ export function createUI(opts = {}) {
   }
   function stepFrame() {
     if (!app) return;
+    if (x?.replayActive()) { x.replayStep(); return; }
     safe(() => app.step());
     study.paused = true;
     syncStudy(true);
@@ -1068,6 +1086,7 @@ export function createUI(opts = {}) {
     el('div', { class: 'set-vol' }, el('span', { class: 'eyebrow', text: 'Volume' }), volDial),
     el('div', { class: 'set-group' }, el('span', { class: 'eyebrow', text: 'Figure' }), makeSeg('material', MATERIALS, 'Figure material')),
     el('div', { class: 'set-group' }, el('span', { class: 'eyebrow', text: 'Quality' }), makeSeg('quality', QUALITIES, 'Quality')),
+    x ? el('div', { class: 'set-group' }, el('span', { class: 'eyebrow', text: 'Share' }), x.settingsShare) : null,
     el('div', { class: 'pop-foot' },
       el('button', { class: 'btn-text', type: 'button', 'data-tip': 'Hide everything but the dancer. H, or the Show button, brings it back.', onclick: () => { closePanels(); setHidden(true); } }, 'Hide interface'),
       el('button', { class: 'btn-text', type: 'button', 'data-tip': 'Show the three-step tour again.', onclick: () => { closePanels(); store.set(COACH_KEY, ''); coachStart(true); } }, 'Replay the tour'),
@@ -1117,8 +1136,17 @@ export function createUI(opts = {}) {
         sc(['Space'], 'Pause or play'), sc(['.'], 'Step one frame'), sc(['[', ']'], 'Slower, faster'), sc(['V'], 'Next angle'), sc(['R'], 'Trails on or off'),
         el('h3', { class: 'eyebrow ink sc-gap', text: 'Studio' }),
         sc(['T'], 'Choose a class, or pause it'), sc(['C'], 'Next way to watch'), sc(['M'], 'Sound on or off'), sc(['H'], 'Hide or show the interface'),
-        sc(['F'], 'Fire the accent on the open card'), sc(['Esc'], 'Close cards and panels'), sc(['?'], 'This page'))));
-  chrome.append(scrim, about, help);
+        sc(['F'], 'Fire the accent on the open card'), sc(['Esc'], 'Close cards and panels'), sc(['?'], 'This page')),
+      app ? el('div', { class: 'sc-wide' },
+        el('h3', { class: 'eyebrow ink sc-gap', text: 'Place, replay and photo' }),
+        el('div', { class: 'sc-cols sc-inner' },
+          el('div', {}, sc(['N'], 'Next place'), sc(['E'], 'Echoes on or off'), sc(['P'], 'Take a photo')),
+          el('div', {}, sc(['B'], 'Replay the last 30 seconds, or return to live'), sc(['Space'], 'In a replay: play or pause'), sc(['L'], 'In a replay: loop 2 seconds'), sc(['.'], 'In a replay: step one frame'))),
+        el('h3', { class: 'eyebrow ink sc-gap', text: 'On the dancer' }),
+        el('div', { class: 'sc-cols sc-inner' },
+          el('div', {}, sc([host.classList.contains('is-touch') ? 'Tap' : 'Click'], 'Start a movement at that part of the body')),
+          el('div', {}, sc(['Double-click'], 'Follow that part with the camera')))) : null));
+  chrome.append(scrim, about, help, x?.photoSheet);
 
   // =================================================================================================
   // First-run tour: add a word, slow it down, change the angle
@@ -1203,7 +1231,8 @@ export function createUI(opts = {}) {
   // =================================================================================================
   // Panels: one at a time
   // =================================================================================================
-  const panels = { card, settings: settingsPop, classes, transcript: transcriptPop, about, help, views: viewsPop };
+  const panels = { card, settings: settingsPop, classes, transcript: transcriptPop, about, help, views: viewsPop, ...(x?.panels || {}) };
+  const MODALS = ['about', 'help', 'photo'];
   for (const p of Object.values(panels)) p.inert = true;
   function showPanel(name) {
     if (openPanel && openPanel !== name) { panels[openPanel].classList.remove('is-open'); panels[openPanel].inert = true; }
@@ -1211,10 +1240,12 @@ export function createUI(opts = {}) {
     const p = panels[name];
     p.inert = false;
     p.classList.add('is-open');
-    host.classList.toggle('has-sheet', name === 'about' || name === 'help');
+    host.classList.toggle('has-sheet', MODALS.includes(name));
     host.dataset.panel = name;
     setBtn.setAttribute('aria-expanded', name === 'settings' ? 'true' : 'false');
     viewBtn.setAttribute('aria-expanded', name === 'views' ? 'true' : 'false');
+    x?.placeBtn.setAttribute('aria-expanded', name === 'places' ? 'true' : 'false');
+    x?.onShow?.(name);
     hideTip();
     hidePreview();
     if (name !== 'card') requestAnimationFrame(() => p.focus({ preventScroll: true }));
@@ -1226,20 +1257,23 @@ export function createUI(opts = {}) {
     p.classList.remove('is-open');
     p.inert = true;
     if (openPanel === 'card' && cardParts) cardParts.on = null;
+    const closed = openPanel;
     openPanel = null;
+    x?.onHide?.(closed);
     host.classList.remove('has-sheet');
     delete host.dataset.panel;
     setBtn.setAttribute('aria-expanded', 'false');
     viewBtn.setAttribute('aria-expanded', 'false');
+    x?.placeBtn.setAttribute('aria-expanded', 'false');
     card.classList.remove('is-peek');
     host.classList.remove('has-peek');
     queueInsets(); setTimeout(queueInsets, 600);
   }
   function togglePanel(name) { if (openPanel === name) closePanels(); else showPanel(name); }
   document.addEventListener('pointerdown', (e) => {
-    if (!openPanel || ['card', 'about', 'help'].includes(openPanel)) return;
+    if (!openPanel || ['card', 'about', 'help', 'photo'].includes(openPanel)) return;
     if (panels[openPanel].contains(e.target)) return;
-    if ((openPanel === 'settings' && setBtn.contains(e.target)) || ((openPanel === 'classes' || openPanel === 'transcript') && classBtn.contains(e.target)) || (openPanel === 'views' && viewBtn.contains(e.target))) return;
+    if ((openPanel === 'settings' && setBtn.contains(e.target)) || ((openPanel === 'classes' || openPanel === 'transcript') && classBtn.contains(e.target)) || (openPanel === 'views' && viewBtn.contains(e.target)) || (openPanel === 'places' && x?.placeBtn.contains(e.target))) return;
     closePanels();
   }, true);
 
@@ -1268,14 +1302,14 @@ export function createUI(opts = {}) {
     const k = e.key;
     if (!entered) { if (k === 'Escape' && openPanel) { closePanels(); e.preventDefault(); } return; }
     if (k === 'Escape') {
-      if (openPanel) closePanels(); else if (coachStep >= 0) coachEnd(); else if (hidden) setHidden(false); else hidePreview();
+      if (openPanel) closePanels(); else if (coachStep >= 0) coachEnd(); else if (hidden) setHidden(false); else if (x?.replayActive()) x.exitReplay(); else hidePreview();
       e.preventDefault();
       return;
     }
     if (keyMap.has(k)) { toggleWord(keyMap.get(k).id); e.preventDefault(); return; }
     const onButton = t && (t.tagName === 'BUTTON' || t.tagName === 'A');
     switch (k) {
-      case ' ': if (onButton || !app) return; setPaused(!study.paused); break;
+      case ' ': if (onButton || !app) return; if (x?.replayActive()) x.replayPlayPause(); else setPaused(!study.paused); break;
       case '.': if (!app) return; stepFrame(); break;
       case '[': if (!app) return; nudgeSpeed(-1); break;
       case ']': if (!app) return; nudgeSpeed(1); break;
@@ -1292,6 +1326,11 @@ export function createUI(opts = {}) {
           case 'c': cycleMode(); break;
           case 'm': setSetting('sound', !settings.sound); toast(settings.sound ? 'Sound on' : 'Sound off', 1300); break;
           case 'h': setHidden(!hidden); break;
+          case 'e': if (!x) return; x.echoesBtn.click(); break;
+          case 'p': if (!x) return; x.takePhoto(); break;
+          case 'b': if (!x) return; x.toggleReplay(); break;
+          case 'n': if (!x) return; x.nextPlace(); break;
+          case 'l': if (!x?.replayActive()) return; x.replayLoop(); break;
           case 'f': if (openPanel === 'card' && byId.get(cardId)?.kind === 'accent') fireAccent(cardId); else return; break;
           default: return;
         }
@@ -1304,10 +1343,11 @@ export function createUI(opts = {}) {
     host.style.setProperty('--sb-h', `${Math.round(studybar.getBoundingClientRect().height)}px`);
     host.style.setProperty('--strip-h', `${Math.round(rail.getBoundingClientRect().height)}px`);
     host.style.setProperty('--lesson-h', `${Math.round(lesson.getBoundingClientRect().height)}px`);
+    if (x) host.style.setProperty('--rb-h', `${Math.round(x.replayBar.getBoundingClientRect().height)}px`);
     if (coachStep >= 0) placeCoach();
     queueInsets();
   };
-  if (window.ResizeObserver) { const ro = new ResizeObserver(measure); for (const n of [studybar, rail, lesson, stack, card, legend]) ro.observe(n); }
+  if (window.ResizeObserver) { const ro = new ResizeObserver(measure); for (const n of [studybar, rail, lesson, stack, card, legend, x?.replayBar].filter(Boolean)) ro.observe(n); }
   window.addEventListener('resize', () => { measure(); if (tipFor) placeTip(tipFor); });
   document.fonts?.ready?.then(measure).catch(() => {});
   requestAnimationFrame(measure);
@@ -1341,6 +1381,7 @@ export function createUI(opts = {}) {
         edge = Math.min(R(studybar).top, openPanel === 'views' ? R(viewsPop).top : R(rail).top);
         if (host.classList.contains('is-teaching')) edge = Math.min(edge, R(lesson).top);
         if (legend.classList.contains('is-on')) edge = Math.min(edge, R(legend).top);
+        if (x && host.classList.contains('is-replaying')) edge = Math.min(edge, R(x.replayBar).top);
       }
       ins.bottom = H - edge + 8;
     } else {
@@ -1349,10 +1390,11 @@ export function createUI(opts = {}) {
       ins.left = left + 16;
       const side = openPanel === 'card' ? card : rail;
       let rightEdge = R(side).left;
-      if (openPanel === 'settings' || openPanel === 'classes' || openPanel === 'transcript' || openPanel === 'views') rightEdge = Math.min(rightEdge, R(panels[openPanel]).left);
+      if (openPanel === 'settings' || openPanel === 'classes' || openPanel === 'transcript' || openPanel === 'views' || openPanel === 'places') rightEdge = Math.min(rightEdge, R(panels[openPanel]).left);
       ins.right = W - rightEdge + 16;
       let edge = R(studybar).top;
       if (legend.classList.contains('is-on')) edge = Math.min(edge, R(legend).top);
+      if (x && host.classList.contains('is-replaying')) edge = Math.min(edge, R(x.replayBar).top);
       ins.bottom = H - edge + 10;
     }
     for (const k of Object.keys(ins)) ins[k] = Math.max(0, Math.round(ins[k]));
@@ -1368,6 +1410,13 @@ export function createUI(opts = {}) {
     bus.emit('insets', ins);
   }
 
+  // A new place brings its own figure material; the control shows what the figure wears there (the saved preference is kept).
+  function syncMaterialFromFigure() {
+    const m = figuresOf()[0]?.materialName;
+    if (m && MATERIALS.some(([id]) => id === m) && m !== settings.material) { settings.material = m; syncSettingsUI(); }
+  }
+  if (x) { x.onPlace = () => { syncMaterialFromFigure(); queueInsets(); }; safe(syncMaterialFromFigure); }
+
   // The landing screen shows the dancer floating before anyone enters.
   if (startId) safe(() => engine?.setLayer?.(startId, 0.35));
 
@@ -1380,8 +1429,9 @@ export function createUI(opts = {}) {
   // =================================================================================================
   function update(dt) {
     syncStudy();
-    // Pausing the dancer also holds the class clock.
-    if (!study.paused) teacher.update(dt);
+    x?.update(dt);
+    // Pausing the dancer, or replaying, also holds the class clock.
+    if (!study.paused && !(x && x.replayActive())) teacher.update(dt);
     const layers = safe(() => engine?.getLayers?.()) || [];
     layersNow = layers;
     layerMap = new Map(layers.map((L) => [L.id, L]));

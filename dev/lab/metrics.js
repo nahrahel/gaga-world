@@ -471,6 +471,82 @@ function handHead(rec, D) {
   return { share: r1(n / D.idx.length, 3), L: r1(per[0] / D.idx.length, 3), R: r1(per[1] / D.idx.length, 3), minDist: r1(minD, 3) };
 }
 
+// Impulses (engine.impulse): for each one that has 2.5 s to itself, the extra local angular speed of every tracked bone in
+// the 3 s after it (over its median in the 1.5 s before). Onset = first time a bone reaches half of its own peak extra
+// speed. rho = Spearman correlation between a bone's hop distance from the origin in the skeleton tree and its onset
+// (1 = the movement reaches the joints strictly in order of distance); spread = first to last onset among the bones that
+// respond (peak over 12 deg/s and over 15% of the largest); settle = time after which the summed extra speed stays under
+// 20% of its peak.
+const PARENT = { spine01: 'pelvis', spine02: 'spine01', spine03: 'spine02', spine04: 'spine03', spine05: 'spine04', spine06: 'spine05', neck01: 'spine06', neck02: 'neck01', head: 'neck02',
+  clavicle_L: 'spine06', clavicle_R: 'spine06', upperarm_L: 'clavicle_L', upperarm_R: 'clavicle_R', forearm_L: 'upperarm_L', forearm_R: 'upperarm_R', hand_L: 'forearm_L', hand_R: 'forearm_R',
+  thigh_L: 'pelvis', thigh_R: 'pelvis', shin_L: 'thigh_L', shin_R: 'thigh_R', foot_L: 'shin_L', foot_R: 'shin_R', toes_L: 'foot_L', toes_R: 'foot_R' };
+function hops(from) {
+  const adj = Object.fromEntries(TRACK.map(n => [n, []]));
+  for (const [c, p] of Object.entries(PARENT)) { adj[c].push(p); adj[p].push(c); }
+  const d = { [from]: 0 }, q = [from];
+  while (q.length) { const n = q.shift(); for (const m of adj[n]) if (d[m] == null) { d[m] = d[n] + 1; q.push(m); } }
+  return d;
+}
+function spearman(x, y) {
+  const rank = (a) => { const o = a.map((v, i) => [v, i]).sort((p, q) => p[0] - q[0]), r = new Array(a.length); let i = 0;
+    while (i < o.length) { let j = i; while (j + 1 < o.length && o[j + 1][0] === o[i][0]) j++; for (let k = i; k <= j; k++) r[o[k][1]] = (i + j) / 2; i = j + 1; } return r; };
+  const rx = rank(x), ry = rank(y), n = x.length; if (n < 3) return null;
+  const mx = mean(rx), my = mean(ry); let sxy = 0, sxx = 0, syy = 0;
+  for (let i = 0; i < n; i++) { sxy += (rx[i] - mx) * (ry[i] - my); sxx += (rx[i] - mx) ** 2; syy += (ry[i] - my) ** 2; }
+  return sxx && syy ? sxy / Math.sqrt(sxx * syy) : null;
+}
+function impulseTravel(rec, D) {
+  const NB = rec.NB, ev = rec.impulses || [], out = [];
+  // with a twin recording (same run without the impulses) the extra speed is the speed of the difference rotation
+  let W2 = null;
+  if (rec.qL2) {
+    W2 = new Float64Array(D.S * NB * 3); const q = new Float64Array(4), q2 = new Float64Array(4), dq = new Float64Array(4), rv = new Float64Array(3), prev = new Float64Array(NB * 3);
+    for (let s = 0; s < D.S; s++) {
+      const k = D.idx[s];
+      for (let b = 0; b < NB; b++) {
+        const o = (k * NB + b) * 4;
+        mulConj(rec.qL[o], rec.qL[o + 1], rec.qL[o + 2], rec.qL[o + 3], rec.qL2[o], rec.qL2[o + 1], rec.qL2[o + 2], rec.qL2[o + 3], dq);
+        rotvec(dq[0], dq[1], dq[2], dq[3], rv, 0);
+        const d = (s * NB + b) * 3;
+        if (s > 0) { const h = D.ts[s] - D.ts[s - 1]; for (let c = 0; c < 3; c++) W2[d + c] = (rv[c] - prev[b * 3 + c]) / h * R2D; }
+        for (let c = 0; c < 3; c++) prev[b * 3 + c] = rv[c];
+      }
+    }
+  }
+  for (let i = 0; i < ev.length; i++) {
+    const e = ev[i]; if (!e.ok || BI[e.bone] == null) continue;
+    if (i + 1 < ev.length && ev[i + 1].t - e.t < 2.5) continue;
+    const s0 = D.ts.findIndex(t => t >= e.t); if (s0 < 0) continue;
+    let s1 = s0; while (s1 < D.S - 1 && D.ts[s1] < e.t + 3) s1++;
+    if (D.ts[s1] - e.t < 2.5) continue;
+    let sb = s0; while (sb > 0 && D.ts[sb - 1] >= e.t - 1.5) sb--;
+    const H = hops(e.bone), names = TRACK.filter(n => !n.startsWith('toes'));
+    const peak = {}, onset = {}, sum = new Float64Array(s1 - s0 + 1);
+    let pmax = 0;
+    for (const n of names) {
+      const b = BI[n], base = [];
+      if (!W2) for (let s = sb; s < s0; s++) base.push(mag(D, D.wL, b, NB, s));
+      const b0 = base.length ? pct(base, 0.5) : 0;
+      let pk = 0; const ex = [];
+      for (let s = s0; s <= s1; s++) { const x = W2 ? mag(D, W2, b, NB, s) : Math.max(0, mag(D, D.wL, b, NB, s) - b0); ex.push(x); sum[s - s0] += x; if (x > pk) pk = x; }
+      peak[n] = pk; if (pk > pmax) pmax = pk;
+      const k = ex.findIndex(x => x >= 0.5 * pk); onset[n] = k < 0 ? null : D.ts[s0 + k] - e.t;
+    }
+    const resp = names.filter(n => peak[n] >= Math.max(12, 0.15 * pmax) && onset[n] != null);
+    const rho = spearman(resp.map(n => H[n]), resp.map(n => onset[n]));
+    const ons = resp.map(n => onset[n]);
+    let smax = 0; for (const x of sum) smax = Math.max(smax, x);
+    let settle = 0; for (let k = sum.length - 1; k >= 0; k--) if (sum[k] > 0.2 * smax) { settle = D.ts[s0 + k] - e.t; break; }
+    const order = resp.slice().sort((a, b) => onset[a] - onset[b]).map(n => `${n} ${onset[n].toFixed(2)}`);
+    out.push({ t: r1(e.t, 2), bone: e.bone, originPeak: r1(peak[e.bone] || 0, 0), maxPeak: r1(pmax, 0), responders: resp.length,
+      rho: rho == null ? null : r1(rho, 2), spread: ons.length ? r1(Math.max(...ons) - Math.min(...ons), 2) : null, settle: r1(settle, 2),
+      head: onset.head == null ? null : r1(onset.head, 2), order: order.slice(0, 10) });
+  }
+  if (!out.length) return { n: 0, refused: ev.filter(e => e.ok === false).length };
+  const m = (k) => { const v = out.map(o => o[k]).filter(x => x != null); return v.length ? r1(mean(v), 2) : null; };
+  return { n: out.length, refused: ev.filter(e => e.ok === false).length, meanRho: m('rho'), meanSpread: m('spread'), meanSettle: m('settle'), meanOriginPeak: m('originPeak'), events: out };
+}
+
 export function computeMetrics(rec, spec) {
   const D = derive(rec);
   const sm = smoothness(rec, D, rec.events);
@@ -478,6 +554,7 @@ export function computeMetrics(rec, spec) {
   out.smooth = sm; out.connect = connectedness(rec, D); out.ground = grounding(rec, D); out.head = head(rec, D, sm);
   out.rhythm = rhythm(rec, D); out.limits = limitsSat(rec, D); if (rec.knuck) out.handHead = handHead(rec, D);
   if (rec.dtIn && spec.dtSeq) out.edge = edge(rec, D, sm);
+  if (rec.impulses && rec.impulses.length) out.impulse = impulseTravel(rec, D);
   if (rec.dbg && rec.dbg.names) out.schedule = rec.dbg.names; // engine debug only: body shape | arm postures every 0.5 s
   // plot payloads (stripped before JSON export by the runner)
   out._plot = { t: Array.from(D.ts), knee: [out.ground._plot.kneeL, out.ground._plot.kneeR], margins: out.ground._plot.margins,

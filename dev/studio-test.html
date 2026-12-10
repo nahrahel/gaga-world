@@ -18,10 +18,11 @@
 <script type="module">
 import * as THREE from 'three';
 import { buildSkeleton, jointQuat, BONES } from '../src/skeleton.js';
-import { createStudio } from '../src/studio/studio.js';
+import { createStudio, LOCATIONS } from '../src/studio/studio.js';
 import { createPost } from '../src/studio/post.js';
 import { createCameraRig } from '../src/studio/cameras.js';
 import { createTrails } from '../src/studio/trails.js';
+import { createEchoes } from '../src/studio/echoes.js';
 
 const P = new URLSearchParams(location.search);
 const MODE = P.get('mode') || 'orbit';
@@ -40,7 +41,9 @@ document.body.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(38, innerWidth / innerHeight, 0.05, 80);
 
-const studio = createStudio(THREE, { renderer, scene, quality: QUALITY });
+const LOC = P.get('location') || 'studio';
+let studio = createStudio(THREE, { renderer, scene, quality: QUALITY, location: LOC });
+if (P.get('light')) studio.setLight(Number(P.get('light')));
 
 // ---- placeholder figure: capsules parented to the real skeleton (charcoal, albedo ~0.07)
 const RAD = { pelvis: 0.13, spine01: 0.125, spine02: 0.125, spine03: 0.13, spine04: 0.135, spine05: 0.14, spine06: 0.12,
@@ -89,7 +92,7 @@ async function makeSoloist() {
   if (P.get('figure') === 'real') {
     try {
       const { createFigure } = await import('../src/figure.js');
-      return await createFigure(THREE, { material: P.get('mat') || 'charcoal', role: 'soloist' });
+      return await createFigure(THREE, { material: P.get('mat') || studio.figureMaterial, role: 'soloist' });
     } catch (e) { console.error('real figure failed, using placeholder', e); }
   }
   return makeFigure(0.045);
@@ -128,13 +131,31 @@ function pose(fig, t, ph = 0) {
 }
 
 const post = createPost(THREE, { renderer, scene, camera, quality: QUALITY, autoQuality: P.get('auto') !== '0' });
+post.setGrade(studio.grade);
 post.onAutoQuality = (lv) => console.warn('[perf] auto quality ->', lv);
 const cams = createCameraRig(THREE, { camera, dom: renderer.domElement, studio });
 if (P.get('focus')) cams.focus(P.get('focus'));
 const trails = createTrails(THREE, { scene, figure: soloist });
 trails.setEnabled(P.get('trails') === '1');
 if (P.get('tw')) trails.setStyle({ width: Number(P.get('tw')), opacity: 1 });
-window.__dbg = { trails, scene, soloist, participant, renderer, camera, post, cams };
+trails.setTone(studio.tone);
+const echoes = await createEchoes(THREE, { scene, figure: soloist, count: Number(P.get('ecount') || 7), interval: Number(P.get('eint') || 0.18) });
+echoes.setTone(studio.tone);
+echoes.setEnabled(P.get('echoes') === '1');
+// swap places like main.js will: dispose, create, re-target cameras, grade, material, tones
+async function swapTo(id) {
+  studio.dispose();
+  studio = createStudio(THREE, { renderer, scene, quality: post.quality, location: id });
+  window.__dbg.studio = studio;
+  cams.setStudio(studio); post.setGrade(studio.grade);
+  if (!P.get('mat')) soloist.setMaterial(studio.figureMaterial);
+  trails.setTone(studio.tone); echoes.setTone(studio.tone); echoes.clear();
+  soloist.object3d.position.copy(studio.soloistSpot);
+  return studio.location;
+}
+const memory = () => { const m = renderer.info.memory; return { geometries: m.geometries, textures: m.textures, programs: renderer.info.programs.length }; };
+window.__dbg = { trails, echoes, scene, soloist, participant, renderer, camera, post, cams, studio, THREE, swapTo, memory, LOCATIONS };
+window.__gaga = window.__dbg;
 cams.on('study', (v) => console.warn('[study]', v));
 // simulated UI: ?insets=top,right,bottom,left (CSS px) draws panels there and tells the rig (unless applyInsets=0)
 if (P.get('insets')) {
@@ -169,6 +190,7 @@ function step(dt) {
   soloist.update(dt);
   if (participant.object3d.visible) pose(participant, danceTime * 0.93, 1.7);
   trails.update(ddt);
+  echoes.update(ddt);
   studio.update(dt, simTime);
   if (FIXED) { camera.position.set(...FIXED[0]); camera.lookAt(...FIXED[1]); if (FIXED[2]) { camera.fov = FIXED[2]; camera.updateProjectionMatrix(); } }
   else cams.update(dt, { activity: activityAt(simTime), soloist, participant: participant.object3d.visible ? participant : null });

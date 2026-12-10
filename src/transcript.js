@@ -29,6 +29,13 @@ const ALIASES = {
   dolfi: [/\bdolfi\b/, /\bavailable\b/],
   hotfloor: [/\bhot floor\b/],
   countdown: [/\bcount(?:ing)? ?down\b/],
+  oba: [/\boba\b/, /\btravel(?:l)?ing stuff\b/, /\bsomething travel(?:s|l?ing)\b/],
+  rope: [/\bropes?\b/],
+  // "the engine" alone is Lena's image; plural or far-away engines are their own word
+  engines: [/\bengines\b/, /\b(?:far[- ]?away|other|another|new|second|small|different) engines?\b/],
+  weight: [/\bweights?\b/, /\bheaviness\b/, /\bdead flesh\b/],
+  space: [/\bspaces? between\b/, /\b(?:find|open|make) (?:the |some )?space\b/],
+  soft: [/\bsoft(?:ness)?\b/],
 };
 
 const RELEASE = /\b(?:let go(?: of)?|release|releasing|drop|stop|no more|without|forget(?: about)?|lose)\b/g;
@@ -36,7 +43,7 @@ const NEGATED = /\b(?:don'?t|do not|never|without)\s+(?:stop|stopping)\b/;
 const KEEP = /\bkeep(?:ing)?\b/;
 const EVERYTHING = /\b(?:everything|all of it|all the (?:words|layers))\b/;
 const UP = /\b(?:more|bigger|stronger|faster|fully|full|maximum|max|increase|everything you have)\b/;
-const DOWN = /\b(?:less|smaller|softer|soft|gentle|gently|a little|tiny|subtle|quiet|quieter|small)\b/;
+const DOWN = /\b(?:less|smaller|softer|gentle|gently|a little|tiny|subtle|quiet|quieter|small)\b/; // 'soft' is a word of its own
 const PERCENT = /\b(\d{1,3})\s?(?:%|percent)/;
 const ROLE = /^(?:teacher|instructor|facilitator|ohad|t|student|participant|dancer|audience|q|a|speaker\s*\d+|s\d*)$/i;
 const TEACHER = /^(?:teacher|instructor|facilitator|ohad|t)$/i;
@@ -182,6 +189,8 @@ export function parseTranscript(text, vocab = []) {
       found.set(h.id, (found.get(h.id) || 0) + 1);
       // the last instruction in the line wins; a plain repeat ("Don't stop shaking") keeps an earlier level or shift
       let a = actionFor(lower, h.matches[h.matches.length - 1]);
+      // "softer" turns most words down, but for Soft itself it means more
+      if (h.id === 'soft' && a.shift === -1 && /\bsofter\b/.test(lower) && !/\b(?:less|smaller|gentle|gently|a little|tiny|subtle|quiet)\b/.test(lower)) a = { ...a, shift: 1 };
       if (a.action === 'set' && a.level == null && !a.shift) {
         for (let k = h.matches.length - 2; k >= 0; k--) { const e = actionFor(lower, h.matches[k]); if (e.action === 'set' && (e.level != null || e.shift)) { a = e; break; } }
       }

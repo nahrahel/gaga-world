@@ -144,6 +144,11 @@ export function createTrails(THREE, { scene, figure, bones = ['hand_L', 'hand_R'
       time = 0; acc = 0;
       if (enabled && B.length) { sample(); rebuild(); }
     },
+    // 'light' places get ink ribbons, 'dark' places chalk
+    setTone(tone) {
+      if (tone === 'dark') uniforms.uColor.value.setRGB(0.82, 0.82, 0.8); else uniforms.uColor.value.setRGB(0.012, 0.012, 0.014);
+      uniforms.uOpacity.value = tone === 'dark' ? 0.78 : 0.92;
+    },
     setStyle({ width, opacity, color } = {}) {
       if (width !== undefined) uniforms.uPx.value = width;
       if (opacity !== undefined) uniforms.uOpacity.value = opacity;

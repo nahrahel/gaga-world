@@ -112,3 +112,69 @@ Goal: a learner can watch any word from the angle and speed where its detail is 
 - Cameras (builder B): `cameras.study(view)` with views `front | side | back | three | hands | feet | spine | pelvis | overhead`. Switches to orbit mode, eases (about 1.2 s) to a framing that tracks the soloist's bones for that view, then the user can keep orbiting from there. `cameras.studyViews` = [{ id, label }]. `cameras.on('study', cb)`.
 - Trails (builder B, new file `src/studio/trails.js`): `createTrails(THREE, { scene, figure, bones = ['hand_L','hand_R','head','pelvis','foot_L','foot_R'] })` -> `{ setEnabled(bool), enabled, update(dt), clear() }`. Thin ink-coloured ribbons showing the last ~1.5 s of each bone's path, fading out; must read on the bright floor and stay subtle. dt passed in is dancer time (so trails slow down with speed).
 - Round 3: `cameras.setInsets({ top, right, bottom, left })` (CSS px of screen covered by UI; framings centre the dancer in the visible remainder). UI calls it on every panel change. Figure gains dancewear material zones (shorts, tank top).
+
+## Wave 4 (2026-12-09): places, new words, dials, class, echoes, replay, hardening
+Ownership this wave:
+| Area | Files | Owner |
+|---|---|---|
+| Places, light, echoes, trails tone, camera re-targeting | `src/studio/*.js` (studio, post, cameras, trails), new `src/studio/locations/*.js`, new `src/studio/echoes.js`, `src/figure.js` (ghost material only), `dev/studio-test.html` | studio builder |
+| New words, dials, impulse, ensemble role | `src/motion/*.js`, `dev/motion-lab.mjs`, `dev/motion-lab.html`, `dev/lab/metrics.js`, the NEW entries and the new class script in `src/vocab.js` (append only; do not edit existing entries) | motion builder |
+| UI for all of the above, audio ambience | `src/ui/*.js` (may add new files under `src/ui/`), `src/styles.css`, `src/index.html` | UI builder |
+| Bootstrap, app API, replay, capture, share URL, pointer, hardening, transcript aliases | `src/main.js`, new `src/replay.js`, `src/transcript.js`, `build.mjs`, `CONTRACT.md`, `dev/*` not listed above | integrator |
+
+### Places (studio builder)
+```js
+// src/studio/studio.js
+export const LOCATIONS = [ // order = picker order
+  { id: 'studio',   name: 'Daylight studio', blurb: 'Tall windows, sun on the floor, curtained mirrors.', lightLabel: 'Sun' },
+  { id: 'cyc',      name: 'White room',      blurb: 'A white cyclorama curving from floor to wall. The body and its shadow.', lightLabel: 'Key light' },
+  { id: 'blackbox', name: 'Black box',       blurb: 'A dark theater and one light from above.', lightLabel: 'Spotlight' },
+  { id: 'rooftop',  name: 'Rooftop at dusk', blurb: 'Concrete deck, low sun, a city in haze.', lightLabel: 'Sun height' },
+  { id: 'shore',    name: 'Shore at dawn',   blurb: 'Wet sand, slow water, first light.', lightLabel: 'Dawn' },
+];
+export function createStudio(THREE, { renderer, scene, quality = 'high', location = 'studio' }) -> Studio
+Studio = { ...everything it has today (bounds, floorY, ceilingY, soloistSpot, participantSpot, sunDirection, sun, hemi, shafts, softShadows, obstacles, time, quality, setQuality, update, dispose),
+  location,            // id
+  tone,                // 'light' | 'dark' (dark surroundings: trails, echoes and UI chrome switch to chalk on dark)
+  figureMaterial,      // 'charcoal' | 'plaster' | 'graphite': what reads best here (black box: 'plaster')
+  grade,               // object for post.setGrade (saturation, grain, vignette, exposure, contrast, tone)
+  ambience,            // 'room' | 'hall' | 'open' | 'sea' (audio hint)
+  ensembleSpots,       // 5 x { pos: Vector3, facing: radians (rotation.y so the dancer faces the soloist) }, inside bounds, clear of obstacles, 1.3 m+ apart
+  light, lightLabel,   // current light value 0..1 (default per place), label for the slider
+  setLight(v),         // 0..1, must be cheap enough to call every pointermove (defer heavy rebakes to ~250 ms after the last call)
+  dispose(),           // removes every object, light, texture, env map, fog and background it added; restores scene.environment/background/fog to null
+}
+// cameras.js
+cameras.setStudio(studio) // re-read bounds, ceiling, soloistSpot, participantSpot, obstacles; clamp the current camera into the new room; keep the mode
+// trails.js, echoes.js
+trails.setTone('light' | 'dark'); echoes.setTone('light' | 'dark')
+// src/studio/echoes.js (new): multiple exposure, Marey-style frozen copies of the soloist fading out
+export async function createEchoes(THREE, { scene, figure, count = 7, interval = 0.18 }) -> Echoes
+Echoes = { enabled, setEnabled(bool), setCount(n /*0..12*/), setInterval(s), setTone(t), update(dt /*dancer time*/), clear(), dispose() }
+```
+Swapping places: main calls `old.dispose()`, then `createStudio(..., { location })`, then `cameras.setStudio`, `post.setGrade(studio.grade)`, figure material, trails/echoes tone, `audio.setAmbience?.(studio.ambience)`. Post keeps reading `scene.userData.gagaStudio` (the new studio sets it). A place that has no sun shafts sets `shafts.enabled = false`.
+
+### Motion (motion builder)
+```js
+engine.setDials({ size, tempo, level })   // size 0.5..1.6 (default 1): amplitude of every generator; tempo 0.6..1.6 (default 1): rate of the movement itself (NOT playback speed); level -1..1 (default 0): -1 = low, deep knees and reaches toward the floor, +1 = high, long legs, reaches up. Eased over ~0.8 s, never a pose jump.
+engine.getDials() -> { size, tempo, level }
+engine.impulse(performerId, boneName, strength = 1) -> boolean // a movement that starts at that bone and travels through the body (toward the center, then out through the other limbs) over ~1.5-2.5 s, then dissolves into whatever is playing. Works with zero layers. Unknown bone: nearest sensible ancestor. Returns false if the performer is unknown.
+engine.addPerformer(fig, { seed, role: 'ensemble', variation }) // a class member: same layers, own interpretation; gaze favors the soloist (kagami: catch the teacher's quality, each body in its own way)
+```
+New words (VOCAB entries appended with the full schema used by existing entries: lookFor, explore, confidence, show, etc., written from research/vocabulary.md, never invented): `oba` (traveling stuff, ripple segment to segment), `rope` (rope of the arms: one line across the back, impulse travels hand to hand), `engines` (far-away engines: initiation migrates to shoulder, rib, hip, head), `weight` (sense the weight of parts: weighted parts bound and sustained, others light), `space` (space between body parts: joints open, small articulations in odd places), `soft` (texture opposite of thick: free flow, light, sustained). Plus one class script that teaches them. Each new word passes the motion lab bar (no snaps added, penetration 0, slide under 3.5 mm, COM outside under 6%, its own generator share visible) and existing scenario numbers stay within noise.
+
+### App API (integrator, src/main.js, passed to createUI as `app`)
+```js
+app.locations            // LOCATIONS
+app.location, app.tone   // current place id, 'light'|'dark'
+app.setLocation(id) -> Promise   // resolves after the swap; rejects and keeps the old place on failure. UI shows its own veil before calling and hides it after.
+app.light, app.setLight(v)       // 0..1 for the current place
+app.dials, app.setDials(partial), app.resetDials()
+app.ensemble, app.setEnsemble(n /*0..5 extra dancers*/) -> Promise
+app.echoes, app.setEchoes(bool)
+app.replay = { active, duration /*s recorded, up to 30*/, position /*s*/, playing, loop /*[a,b]|null*/, enter(), exit(), seek(s), play(), pause(), setLoop(a, b), clearLoop(), on('change', cb) }
+app.capture() -> Promise<Blob>   // PNG of the current frame; UI adds .is-capturing to hide chrome first and removes it after
+app.shareUrl() -> string         // ?place=&words=id:level,...&dials=size,tempo,level ; main applies these params on load
+app.on('impulse', cb)            // { bone } after a click starts a movement
+Pointer: click (or tap) on the soloist = engine.impulse at the nearest bone; double-click = cameras.focus (the old click behavior).
+```

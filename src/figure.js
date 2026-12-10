@@ -7,10 +7,11 @@ import { BONES, BONE_INDEX, buildSkeleton } from './skeleton.js';
 import { BODY_META, BODY_B64 } from './assets/body-data.js';
 
 const MAX_GLOW = 8;
-const GLOW_TONE = { charcoal: 0.78, plaster: 0.3, graphite: 0.72 }; // light-grey luminous spot strength per skin
+const GLOW_TONE = { charcoal: 0.78, plaster: 0.3, graphite: 0.72, ghost: 0 }; // light-grey luminous spot strength per skin
 const MATERIALS = {
   charcoal: { color: 0x29292c, roughness: 0.62, metalness: 0.0, sheen: 0.16, sheenRoughness: 0.55, sheenColor: 0x606066, specularIntensity: 0.5, grain: 1.0, cavity: 0.7, glow: 0.45, fabric: 0x141416, fabricRough: 0.9, fabricSheen: 0x34343a },
   plaster: { color: 0xe6e1d7, roughness: 0.93, metalness: 0.0, sheen: 0.12, sheenRoughness: 0.8, sheenColor: 0xffffff, specularIntensity: 0.22, grain: 0.55, cavity: 0.55, glow: 0.3, fabric: 0x8e8c88, fabricRough: 0.93, fabricSheen: 0x9a9a9a },
+  ghost: { color: 0x29292c, roughness: 1, metalness: 0, sheen: 0, sheenRoughness: 1, sheenColor: 0, specularIntensity: 0, grain: 0, cavity: 0, glow: 0, fabric: 0x29292c, fabricRough: 1, fabricSheen: 0 }, // echo bodies: translucent, unlit, see makeGhostSet
   graphite: { color: 0x232427, roughness: 0.36, metalness: 0.4, sheen: 0.22, sheenRoughness: 0.4, sheenColor: 0xa0a0a8, specularIntensity: 0.85, grain: 0.45, cavity: 0.6, glow: 0.55, fabric: 0x111113, fabricRough: 0.9, fabricSheen: 0x2e2e34 },
 };
 
@@ -217,7 +218,39 @@ function patchDepth(shader, U) {
     .replace('#include <skinning_vertex>', '#include <skinning_vertex>\n' + VERT_FLESH);
 }
 
+// Ghost (echo) material: translucent, unlit, rim-weighted so overlapping exposures read as layered silhouettes.
+// Light places get graphite ink, dark places chalk. No shadows, no depth write. Opacity/tone live in per-figure uniforms.
+const GHOST_TONES = { light: [0.04, 0.04, 0.046], dark: [0.82, 0.82, 0.8] };
+function makeGhostSet(THREE) {
+  const uniforms = { uColor: { value: new THREE.Color().setRGB(...GHOST_TONES.light) }, uOpacity: { value: 0 } };
+  const make = () => new THREE.ShaderMaterial({
+    uniforms, transparent: true, depthWrite: false, depthTest: true, fog: false,
+    vertexShader: /* glsl */`
+      varying vec3 vN; varying vec3 vV;
+      #include <common>
+      #include <skinning_pars_vertex>
+      void main() {
+        #include <beginnormal_vertex>
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #include <defaultnormal_vertex>
+        #include <begin_vertex>
+        #include <skinning_vertex>
+        #include <project_vertex>
+        vN = normalize( transformedNormal ); vV = -mvPosition.xyz;
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 uColor; uniform float uOpacity; varying vec3 vN; varying vec3 vV;
+      void main() {
+        float f = 1.0 - abs( dot( normalize( vN ), normalize( vV ) ) );
+        gl_FragColor = vec4( uColor, uOpacity * ( 0.8 + 0.5 * pow( f, 1.2 ) ) );
+      }`,
+  });
+  return { name: 'ghost', def: MATERIALS.ghost, body: make(), head: make(), ghost: uniforms, tones: GHOST_TONES };
+}
+
 function makeMaterialSet(THREE, name, U) {
+  if (name === 'ghost') return makeGhostSet(THREE);
   const d = MATERIALS[name];
   const make = () => {
     const m = new THREE.MeshPhysicalMaterial({
@@ -285,7 +318,8 @@ export async function createFigure(THREE, { material = 'charcoal', role = 'soloi
   let headVisible = true;
 
   const mesh = new THREE.SkinnedMesh(GEO, [current.body, current.head]);
-  mesh.name = 'figure-body'; mesh.castShadow = true; mesh.receiveShadow = true; mesh.frustumCulled = false;
+  mesh.name = 'figure-body'; mesh.castShadow = current.name !== 'ghost'; mesh.receiveShadow = current.name !== 'ghost'; mesh.frustumCulled = false;
+  if (current.name === 'ghost') mesh.renderOrder = 3;
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   depth.onBeforeCompile = sh => patchDepth(sh, U); depth.customProgramCacheKey = () => 'gaga-figure-depth';
   const distance = new THREE.MeshDistanceMaterial();
@@ -390,6 +424,13 @@ export async function createFigure(THREE, { material = 'charcoal', role = 'soloi
     setMaterial(name) {
       if (!MATERIALS[name]) return;
       current = getSet(name); mesh.material = [current.body, current.head]; applyMaterialUniforms();
+      mesh.castShadow = mesh.receiveShadow = name !== 'ghost';
+    },
+    // ghost material only: opacity 0..1 and tone 'light' (graphite ink) | 'dark' (chalk)
+    setGhost({ opacity, tone } = {}) {
+      const g = current.ghost; if (!g) return;
+      if (opacity !== undefined) g.uOpacity.value = opacity;
+      if (tone !== undefined) g.uColor.value.setRGB(...(current.tones[tone] || current.tones.light));
     },
     setFlesh({ gain, stiffness, damping } = {}) {
       if (gain !== undefined) flesh.gain = Math.max(0, gain);

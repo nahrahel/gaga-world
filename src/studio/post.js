@@ -417,7 +417,7 @@ export function createPost(THREE, { renderer, scene, camera, quality = 'high', a
       gtao.gtaoMaterial.defines.PERSPECTIVE_CAMERA = c.isPerspectiveCamera ? 1 : 0; gtao.gtaoMaterial.needsUpdate = true;
     },
     setQuality: (q) => setQuality(q, false),
-    setGrade({ saturation, grain, vignette, exposure, contrast, tone } = {}) {
+    setGrade({ saturation, grain, vignette, exposure, contrast, tone, bloom: bloomStrength, bloomThreshold, bloomRadius, pivot, gamma, lift } = {}) {
       const u = grade.uniforms;
       if (tone !== undefined) { grade.material.defines.TONE = tone === 'agx' ? 1 : 0; grade.material.needsUpdate = true; }
       if (saturation !== undefined) u.uSaturation.value = saturation;
@@ -425,6 +425,12 @@ export function createPost(THREE, { renderer, scene, camera, quality = 'high', a
       if (vignette !== undefined) u.uVignette.value = vignette;
       if (exposure !== undefined) u.toneMappingExposure.value = exposure;
       if (contrast !== undefined) u.uContrast.value = contrast;
+      if (bloomStrength !== undefined) bloom.strength = bloomStrength;
+      if (bloomThreshold !== undefined) bloom.threshold = bloomThreshold;
+      if (bloomRadius !== undefined) bloom.radius = bloomRadius;
+      if (pivot !== undefined) u.uPivot.value = pivot;
+      if (gamma !== undefined) u.uGamma.value = gamma;
+      if (lift !== undefined) u.uLift.value = lift;
     },
     dispose() { composer.passes.forEach((p) => p.dispose && p.dispose()); composer.dispose && composer.dispose(); noiseTex.dispose(); },
   };
