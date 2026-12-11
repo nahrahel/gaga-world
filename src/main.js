@@ -216,7 +216,7 @@ async function boot() {
   // W A S D or arrows steer relative to the camera as it was when the keys changed (a cut never turns the dancer)
   const STEER_KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' };
   const steerKeys = new Set(), steerBasis = { fx: 0, fz: 1, dirty: true };
-  let steering = false, runHeld = false;
+  let steering = false, runHeld = false, shiftDown = false; // shiftDown: Shift held, whatever else is happening
   const steerMode = () => (cameras.mode === 'orbit' || cameras.mode === 'director') && !rep.active && !lost;
   const typing = (el) => el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
   let lost = false; // the GPU context went away (set by the context-lost handler below)
@@ -240,6 +240,7 @@ async function boot() {
     if (m < 1e-6) { if (steering) { steering = false; engine.steer?.(soloId, null); } return; }
     const first = !steering;
     steering = true;
+    if (shiftDown && !runHeld) { runHeld = true; engine.setGait?.(soloId, 'run'); } // Shift pressed with (or just before) the arrow
     app.steer({ x: dx / m, z: dz / m });
     if (first) emitTravel();
   }
@@ -249,7 +250,8 @@ async function boot() {
   window.addEventListener('keydown', (e) => {
     if (e.metaKey || e.ctrlKey || e.altKey || (typing(e.target) && e.target !== rangeByPointer) || !steerMode()) return;
     if (e.key === 'Shift') {
-      if (!runHeld && steering) { runHeld = true; engine.setGait?.(soloId, 'run'); }
+      shiftDown = true;
+      if (!runHeld && (steering || steerKeys.size)) { runHeld = true; engine.setGait?.(soloId, 'run'); }
       return;
     }
     const k = STEER_KEYS[e.code];
@@ -260,11 +262,11 @@ async function boot() {
   });
   window.addEventListener('keyup', (e) => {
     if (e.key === 'Tab') rangeByPointer = null;
-    if (e.key === 'Shift') { if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); } return; }
+    if (e.key === 'Shift') { shiftDown = false; if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); } return; }
     const k = STEER_KEYS[e.code];
     if (k && steerKeys.delete(k)) { steerBasis.dirty = true; emitSteer(); }
   });
-  window.addEventListener('blur', () => stopSteer());
+  window.addEventListener('blur', () => { shiftDown = false; stopSteer(); });
   // a slider dragged with the pointer hands the arrow keys back to steering (keyboard focus on a slider keeps them)
   window.addEventListener('pointerup', () => {
     const el = document.activeElement;

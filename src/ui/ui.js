@@ -1211,9 +1211,12 @@ export function createUI(opts = {}) {
     // Phones: a card under the top bar. Desktop: beside the study bar in the empty lower left, pointing right.
     if (compact()) { coach.style.transform = ''; coach.dataset.side = 'top'; return; }
     const sb = studybar.getBoundingClientRect();
-    const x = Math.max(12, sb.left - cw - 18);
-    const y = Math.min(window.innerHeight - ch - 12, sb.bottom - ch);
-    coach.style.transform = `translate(${Math.round(x)}px, ${Math.round(y)}px)`;
+    const cx = Math.max(12, sb.left - cw - 18);
+    let y = Math.min(window.innerHeight - ch - 12, sb.bottom - ch);
+    // the steering arrows live in the same corner: the card sits above them, never on them
+    const pad = x?.steerPad;
+    if (pad && !pad.classList.contains('is-off')) { const pr = pad.getBoundingClientRect(); if (pr.width > 0 && cx < pr.right + 8) y = Math.min(y, pr.top - ch - 12); }
+    coach.style.transform = `translate(${Math.round(cx)}px, ${Math.round(y)}px)`;
     coach.dataset.side = 'right';
     coach.style.setProperty('--ay', `${Math.round(Math.min(Math.max(r.top + r.height / 2 - y, 14), ch - 14))}px`);
   }

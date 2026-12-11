@@ -118,14 +118,23 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
   let focusBone = 'spine05', lastInteract = 0, driftAmt = 0, driftDir = 1, focusDist = null;
   let studyState = null, follow = false, orbitFov = baseFov, fovCur = baseFov, dofWant = 0, dofCur = 0, restoreMin = false;
   const focusOffset = new V3(), _v3 = new V3(), _v4 = new V3();
-  orbit.addEventListener('start', () => { lastInteract = time; driftAmt = 0; focusDist = null; });
-  orbit.addEventListener('end', () => { lastInteract = time; });
+  // the distance the viewer chose: following a walking dancer can squeeze the camera against a wall, and it eases back
+  // out to this distance as soon as the room allows (only a zoom changes it, not a turn around the body)
+  let prefDist = 0, dragDist = 0, dragging = false, zoomCheck = -1;
+  orbit.addEventListener('start', () => { lastInteract = time; driftAmt = 0; focusDist = null; dragging = true; dragDist = proxy.position.distanceTo(orbit.target); });
+  orbit.addEventListener('end', () => {
+    lastInteract = time; dragging = false;
+    const d = proxy.position.distanceTo(orbit.target);
+    if (Math.abs(d - dragDist) > 0.08) prefDist = d;
+    zoomCheck = time + 0.6;
+  });
   {
     const t0 = bonePos('spine05', new V3());
     orbit.target.copy(t0);
     proxy.position.copy(t0).add(new V3(3.25, 0.25, 3.7));
     proxy.lookAt(orbit.target);
     orbit.update();
+    prefDist = proxy.position.distanceTo(orbit.target);
     // start the rig (and the camera) at the orbit framing so any first mode change eases from a real pose
     out.pos.copy(proxy.position); out.quat.copy(proxy.quaternion);
     camera.position.copy(out.pos); camera.quaternion.copy(out.quat); camera.updateMatrixWorld();
@@ -156,7 +165,11 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
       const off = _v2.copy(proxy.position).sub(orbit.target);
       const d = off.length(), nd = d + (focusDist - d) * damp(dt, 0.6);
       off.setLength(nd); proxy.position.copy(orbit.target).add(off);
-      if (Math.abs(nd - focusDist) < 0.02) { focusDist = null; if (restoreMin) { orbit.minDistance = 1.2; restoreMin = false; } }
+      if (Math.abs(nd - focusDist) < 0.02) { prefDist = focusDist; focusDist = null; if (restoreMin) { orbit.minDistance = 1.2; restoreMin = false; } }
+    } else if (!studyState && !dragging && prefDist > 0) {
+      const off = _v2.copy(proxy.position).sub(orbit.target), d = off.length();
+      if (time < zoomCheck) { if (Math.abs(d - dragDist) > 0.08) prefDist = d; } // a wheel zoom lands a frame after its 'end'
+      else if (d > 1e-3 && d < prefDist - 0.03) { off.setLength(d + (prefDist - d) * damp(dt, 0.9)); proxy.position.copy(orbit.target).add(off); }
     }
     orbit.update(dt);
     const before = _v2.copy(proxy.position);
