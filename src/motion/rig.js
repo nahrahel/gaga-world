@@ -73,6 +73,10 @@ function satMax(x, hi, m) { return x <= hi - m ? x : hi - m + m * Math.tanh((x -
 
 // Soft clamp: linear in the central 75% of the range, then eases into the limit (C1 continuous).
 function smoothstep01(t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); }
+// Smooth limit for the upper-arm roll: x / (1 + |x/L|^6)^(1/6). Nearly linear to about 45 deg, then eases toward L
+// over a wide band. softClamp's corner at 75% of the range changed the roll's acceleration in one frame, and an arm
+// rolling fast into the limit showed it as a flick.
+function rollLimit(x, L) { const r = Math.abs(x) / L, r2 = r * r; return x / Math.pow(1 + r2 * r2 * r2, 1 / 6); }
 export function softClamp(x, lo, hi) {
   if (hi - lo < 1e-6) return lo;
   const c = 0.5 * (lo + hi), h = 0.5 * (hi - lo);
@@ -301,7 +305,7 @@ export function createRig(THREE) {
     return outPush.length();
   }
 
-  const armPts = [V(), V(), V(), V()], ARM_R = [0.042, 0.038, 0.032, 0.03], SOFT = [0, 0.012, 0.03, 0.03];
+  const armPts = [V(), V(), V(), V()], ARM_R = [0.042, 0.038, 0.032, 0.03], SOFT = [0, 0.012, 0.03, 0.03], COL_AHEAD = 0.02, COL_SOFT = 0.007;
   function armFK(P, C) { fk(P, C.up); fk(P, C.fore); fk(P, C.hand); }
   const qc0 = Q(), qc1 = Q();
   function armCollide(P, s) {
@@ -317,7 +321,12 @@ export function createRig(THREE) {
       const sh = P.wp[C.up];
       let best = 0, wsum = 0; rho.set(0, 0, 0);
       for (let k = 0; k < 4; k++) {
-        const m = penetration(P, armPts[k], ARM_R[k], s, push, SOFT[k]);
+        // the volumes are sensed 2 cm early and the push grows softly through that band, so a swinging arm starts to slow
+        // before it reaches the body instead of being stopped at the surface
+        const m0 = penetration(P, armPts[k], ARM_R[k] + COL_AHEAD, s, push, SOFT[k]);
+        if (m0 < 1e-6) continue;
+        const m = COL_SOFT * Math.log(1 + Math.exp(Math.min(30, (m0 - COL_AHEAD) / COL_SOFT)));
+        push.multiplyScalar(m / m0);
         if (m < 0.0004) continue;
         if (m > best) best = m;
         const ks = smoothstep01(m / 0.008);            // grows from zero with zero slope: a limb meeting or leaving the torso is eased, never kicked
@@ -346,7 +355,9 @@ export function createRig(THREE) {
       const CS = (P.collS || (P.collS = [null, null]))[s] || (P.collS[s] = [0, 1, 2].map(() => ({ x1: 0, v1: 0, x2: 0, v2: 0 })));
       const tx = qc1.x * f, ty = qc1.y * f, tz = qc1.z * f;
       const cur = Math.hypot(CS[0].x2, CS[1].x2, CS[2].x2), want = Math.hypot(tx, ty, tz);
-      const w = want > cur ? 48 : 12;
+      // engage at 36 and let go at 16, blended over a few degrees. The engage speed sets how hard a swinging arm is stopped:
+      // at 48 the stop read as a flick of the upper arm when it swung back past the hip (jerk up to 27000 deg/s^3)
+      const w = 16 + 20 * smoothstep01(0.5 + (want - cur) / 0.08);
       const rx = cd2(CS[0], tx, w, P.dt), ry = cd2(CS[1], ty, w, P.dt), rz = cd2(CS[2], tz, w, P.dt), ra = Math.hypot(rx, ry, rz);
       if (ra > 1e-7) qc1.setFromAxisAngle(rho.set(rx / ra, ry / ra, rz / ra), ra); else qc1.identity();
       qc0.invert();                                            // back to the pre-collision pose
@@ -421,7 +432,7 @@ export function createRig(THREE) {
       }
       tw += cd2((P.droopS || (P.droopS = [null, null]))[s] || (P.droopS[s] = { x1: 0, v1: 0, x2: 0, v2: 0 }), rollT, 12, P.dt);
       v1.copy(uDir).multiplyScalar(-SG[s]);
-      q2.setFromAxisAngle(v1, softClamp(tw, -88, 88) * D2R);
+      q2.setFromAxisAngle(v1, rollLimit(tw, 92) * D2R);
       b[C.up].quaternion.copy(q2).multiply(q3);
       anat(C.fore, c[o + A.EF], 0, c[o + A.FTW], b[C.fore].quaternion);
       anat(C.hand, c[o + A.WF], c[o + A.WA], 0, b[C.hand].quaternion);

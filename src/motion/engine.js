@@ -592,10 +592,13 @@ export function createEngine(THREE, { vocab } = {}) {
       const e = T[ac(s, A.UEL)], o = ac(s, A.EF);
       // elbow additions from many words saturate softly; raised arms bend less so the hands stay off the face
       if (T[o] > 55) T[o] = 55 + 32 * Math.tanh((T[o] - 55) / 32);
-      const cap = e > 110 ? Math.max(14, 55 - (e - 110) * 0.8) : e > 60 ? 85 - (e - 60) * 0.6 : 200;
+      // the cap is continuous in the elevation (it used to jump from no cap to 85 at 60 deg)
+      const cap = e > 110 ? Math.max(14, 55 - (e - 110) * 0.8) : e > 60 ? 85 - (e - 60) * 0.6 : 85 + (60 - e) * 6;
       T[o] -= 0.75 * 6 * Math.log(1 + Math.exp(Math.min(30, (T[o] - cap) / 6))); // above the cap the bend gives a quarter as fast, eased in (no corner)
-      // high arms: limit the upper-arm roll so a bent elbow never folds the hand behind the head
-      if (e > 90) { const tw = ac(s, A.UTW), m = Math.max(12, 50 - (e - 90) * 0.7); T[tw] = m * Math.tanh(T[tw] / m); }
+      // high arms: limit the upper-arm roll so a bent elbow never folds the hand behind the head. The limit fades in
+      // between 82 and 98 deg: switched on at 90 it made the roll target jump (up to 7 deg in one frame), a visible flick
+      const hk = smoothstep(82, 98, e);
+      if (hk > 0) { const tw = ac(s, A.UTW), m = Math.max(12, 50 - Math.max(0, e - 90) * 0.7); T[tw] += (m * Math.tanh(T[tw] / m) - T[tw]) * hk; }
     }
     // a held shape is never frozen: shoulders, elbows, wrists and palms keep drifting inside it
     const ts = P.ts, s0 = P.ns + 300;
