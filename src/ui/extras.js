@@ -145,6 +145,31 @@ export function createExtras(c) {
     travelState.textContent = moving ? (mode === 'wander' ? 'Wandering' : mode === 'steer' ? 'Steering' : 'Walking there') : 'Standing';
     travelGroup.classList.toggle('is-moving', moving);
   }
+  // ---- steering arrows on screen: hold to walk; they light up with the arrow keys too ----------------
+  const STEER = [['f', 'Forward', 'Hold to walk away from the camera.'], ['l', 'Left', 'Hold to walk to the left.'], ['b', 'Back', 'Hold to walk toward the camera.'], ['r', 'Right', 'Hold to walk to the right.']];
+  const steerBtns = STEER.map(([dir, label, tip]) => {
+    const b = el('button', { class: `steer-btn steer-${dir}`, type: 'button', 'aria-label': label, 'data-tip': tip }, icon('chevup'));
+    const up = (e) => { if (b.dataset.held !== String(e.pointerId)) return; delete b.dataset.held; safe(() => app.steerPress?.(dir, false)); };
+    b.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      try { b.setPointerCapture(e.pointerId); } catch (err) { /* a synthetic pointer */ }
+      b.dataset.held = String(e.pointerId);
+      safe(() => app.steerPress?.(dir, true));
+    });
+    b.addEventListener('pointerup', up); b.addEventListener('pointercancel', up); b.addEventListener('lostpointercapture', up);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+    b.dataset.dir = dir;
+    return b;
+  });
+  const steerPad = el('div', { class: 'steer-pad', role: 'group', 'aria-label': 'Steer the dancer', 'data-tip': touch0 ? 'Hold an arrow to walk that way.' : 'Hold an arrow to walk that way. The arrow keys and W A S D do the same; Shift runs.' }, ...steerBtns);
+  x.steerPad = steerPad;
+  const syncSteer = (keys) => { const on = new Set(keys || []); for (const b of steerBtns) b.classList.toggle('is-on', on.has(b.dataset.dir)); };
+  const syncSteerable = (on) => { steerPad.classList.toggle('is-off', !on); steerPad.inert = !on; if (!on) syncSteer([]); };
+  safe(() => app.on?.('steer', syncSteer));
+  safe(() => app.on?.('steerable', syncSteerable));
+  syncSteerable(safe(() => app.canSteer?.()) !== false);
+
   x.setGait = (id) => { safe(() => app.setGait?.(id)); syncTravel({ gait: id }); };
   x.nextGait = () => {
     const i = GAITS.findIndex((g) => g[0] === gaitNow());

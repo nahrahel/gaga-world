@@ -219,8 +219,12 @@ async function boot() {
   let steering = false, runHeld = false;
   const steerMode = () => (cameras.mode === 'orbit' || cameras.mode === 'director') && !rep.active && !lost;
   const typing = (el) => el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
+  let lost = false; // the GPU context went away (set by the context-lost handler below)
+  let steerSig = '', steerableNow = null;
+  function emitSteer() { const k = [...steerKeys].sort().join(''); if (k !== steerSig) { steerSig = k; emit('steer', [...steerKeys]); } }
+  function emitSteerable() { const on = steerMode(); if (on !== steerableNow) { steerableNow = on; emit('steerable', on); } }
   function stopSteer() {
-    steerKeys.clear();
+    steerKeys.clear(); emitSteer();
     if (steering) { steering = false; engine.steer?.(soloId, null); }
     if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); }
   }
@@ -240,8 +244,10 @@ async function boot() {
     if (first) emitTravel();
   }
   const tmpSteer = new THREE.Vector3();
+  let rangeByPointer = null; // a slider last grabbed with the pointer never keeps the arrow keys
+  window.addEventListener('pointerdown', (e) => { const t = e.target; rangeByPointer = t && t.tagName === 'INPUT' && t.type === 'range' ? t : null; }, true);
   window.addEventListener('keydown', (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || !steerMode()) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || (typing(e.target) && e.target !== rangeByPointer) || !steerMode()) return;
     if (e.key === 'Shift') {
       if (!runHeld && steering) { runHeld = true; engine.setGait?.(soloId, 'run'); }
       return;
@@ -249,15 +255,21 @@ async function boot() {
     const k = STEER_KEYS[e.code];
     if (!k) return;
     if (e.code.startsWith('Arrow')) e.preventDefault();
-    if (!steerKeys.has(k)) { steerKeys.add(k); steerBasis.dirty = true; }
+    if (!steerKeys.has(k)) { steerKeys.add(k); steerBasis.dirty = true; emitSteer(); }
     if (e.shiftKey && !runHeld) { runHeld = true; engine.setGait?.(soloId, 'run'); }
   });
   window.addEventListener('keyup', (e) => {
+    if (e.key === 'Tab') rangeByPointer = null;
     if (e.key === 'Shift') { if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); } return; }
     const k = STEER_KEYS[e.code];
-    if (k && steerKeys.delete(k)) steerBasis.dirty = true;
+    if (k && steerKeys.delete(k)) { steerBasis.dirty = true; emitSteer(); }
   });
   window.addEventListener('blur', () => stopSteer());
+  // a slider dragged with the pointer hands the arrow keys back to steering (keyboard focus on a slider keeps them)
+  window.addEventListener('pointerup', () => {
+    const el = document.activeElement;
+    if (el && el.tagName === 'INPUT' && el.type === 'range') queueMicrotask(() => { if (document.activeElement === el) el.blur(); });
+  }, true);
 
   // Training controls. Speed and pause apply to dancer time only (engine, flesh, trails), never to camera or UI.
   let mapForced = false, stepBudget = 0;
@@ -338,6 +350,13 @@ async function boot() {
       engine.comeBack?.('all');
       emitTravel();
     },
+    // the on-screen arrows: 'f' away from the camera, 'b' toward it, 'l', 'r'; held like the keys
+    steerPress(dir, down) {
+      if (!['f', 'b', 'l', 'r'].includes(dir) || (down && !steerMode())) return false;
+      if (down ? !steerKeys.has(dir) : steerKeys.has(dir)) { if (down) steerKeys.add(dir); else steerKeys.delete(dir); steerBasis.dirty = true; emitSteer(); }
+      return true;
+    },
+    canSteer() { return steerMode(); },
     travel() { const t = engine.getTravel?.(soloId); return t ? { ...t, target: t.target ? { ...t.target } : null } : null; },
 
     // multiple exposure
@@ -369,13 +388,13 @@ async function boot() {
         if (d < 1) return false;
         rep.dur = d; rep.snap = replay.snapshot(recFigures());
         rep.active = true; rep.pos = Math.max(0, d - 6); rep.playing = true; rep.loop = null;
-        wipeInk(); emitRep(); return true;
+        stopSteer(); wipeInk(); emitRep(); emitSteerable(); return true;
       },
       exit() {
         if (!rep.active) return;
         replay.restore(rep.snap); rep.snap = null;
         rep.active = false; rep.playing = false; rep.loop = null;
-        wipeInk(); emitRep();
+        wipeInk(); emitRep(); emitSteerable();
       },
       seek(s) { if (!rep.active || !Number.isFinite(+s)) return; rep.pos = clamp(+s, 0, rep.dur); wipeInk(); emitRep(); },
       play() { if (!rep.active) return; if (!rep.loop && rep.pos >= rep.dur - 1e-3) rep.pos = 0; rep.playing = true; emitRep(); },
@@ -423,6 +442,8 @@ async function boot() {
     participant.object3d.visible = joined;
     participant.setHeadVisible(!joined);
     if (!joined) engine.setThread?.(partId, { target: null });
+    if (!steerMode()) stopSteer();
+    emitSteerable();
   });
 
   // Pointer. Click or tap a dancer: a movement starts at that point and travels through the body.
@@ -513,7 +534,6 @@ async function boot() {
     place: app.location, light: studio.light, dials: { ...dials }, dancers: ensemble.length + 1, echoes: app.echoes, gait: app.gait, wander: app.wander,
     words: engine.getLayers().filter((l) => l.target > 0).map((l) => [l.id, +(+l.target).toFixed(2)]),
   });
-  let lost = false;
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
     if (lost) return;

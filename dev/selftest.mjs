@@ -39,6 +39,7 @@ await step('class of 6, then alone', `(async () => { const a = window.__gaga.app
 // Travel: every gait reaches a far point, walls clamp, steering moves and stops, a floor click sends the soloist,
 // the class wanders without collisions or leaving the room, and replay carries the path.
 const pelvisXZ = `((f) => { const v = f.byName.pelvis.getWorldPosition(new window.__gaga.THREE.Vector3()); return { x: v.x, z: v.z }; })`;
+const arrive15 = `(async () => { const G = window.__gaga; const t0 = performance.now(); await new Promise((r) => setTimeout(r, 300)); while (performance.now() - t0 < 15000) { const t = G.app.travel(); if (t && !t.moving && t.mode === 'idle') return true; await new Promise((r) => setTimeout(r, 100)); } return false; })()`;
 const arrive = (ms) => `(async () => { const G = window.__gaga; const t0 = performance.now(); await ${wait(300)}; while (performance.now() - t0 < ${ms}) { const t = G.app.travel(); if (t && !t.moving && t.mode === 'idle') return true; await ${wait(100)}; } return false; })()`;
 await step('travel: each gait reaches a far point', `(async () => { const G = window.__gaga, a = G.app, B = G.studio.bounds, sp = G.studio.soloistSpot; const out = {};
   for (const [g, dx, dz] of [['walk', 2.4, 0.8], ['strut', -2.2, 1.0], ['run', 0.6, -2.0]]) {
@@ -56,6 +57,27 @@ await step('travel: steering moves, release stops', `(async () => { const G = wi
     throw new Error('no floor spot visible'); })()`);
   if (pt) { await page.mouse.click(pt.x, pt.y); await page.waitForTimeout(400); }
   await step('travel: floor click walks there', `(async () => { const G = window.__gaga, t = G.app.travel(); if (!t || t.mode !== 'goto') throw new Error('mode ' + (t && t.mode)); const m = G.scene.getObjectByName('walk-marker'); const ok = await ${arrive(15000)}; const p = (${pelvisXZ})(G.soloist), d = Math.hypot(p.x - ${pt ? pt.wx : 0}, p.z - ${pt ? pt.wz : 0}); G.app.comeBack(); await ${arrive(15000)}; if (d > 0.6) throw new Error('stopped ' + d.toFixed(2) + ' m from the click'); return { marker: !!(m && m.visible !== undefined), arrived: ok, off: +d.toFixed(2) }; })()`);
+}
+{ // arrows: the keys steer even right after a word slider was clicked, and the on-screen arrows steer and light up
+  const pz = `(${pelvisXZ})(window.__gaga.soloist)`;
+  try {
+    const slider = page.locator('.stack .dial-input').first();
+    await slider.click({ position: { x: 30, y: 5 } }); const v0 = await slider.inputValue();
+    const a0 = await page.evaluate(pz); await page.keyboard.down('ArrowDown'); await page.waitForTimeout(3200); // may turn around first
+    const mode = await page.evaluate(() => window.__gaga.app.travel().mode); const a1 = await page.evaluate(pz); await page.keyboard.up('ArrowDown');
+    const moved = Math.hypot(a1.x - a0.x, a1.z - a0.z), kept = (await slider.inputValue()) === v0;
+    console.log(`${mode === 'steer' && moved > 0.4 && kept ? 'ok  ' : 'FAIL'} travel: arrow keys after a slider click`, JSON.stringify({ mode, moved: +moved.toFixed(2), sliderKept: kept }));
+    if (!(mode === 'steer' && moved > 0.4 && kept)) fails.push('travel: arrow keys after a slider click');
+    await page.waitForTimeout(2500);
+    const bb = await page.locator('.steer-pad .steer-r').boundingBox();
+    const b0 = await page.evaluate(pz); await page.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2); await page.mouse.down(); await page.waitForTimeout(1800);
+    const lit = await page.evaluate(() => document.querySelector('.steer-pad .steer-r').classList.contains('is-on')); const b1 = await page.evaluate(pz); await page.mouse.up();
+    await page.waitForTimeout(2600); const stopped = await page.evaluate(() => !window.__gaga.app.travel().moving);
+    const m2 = Math.hypot(b1.x - b0.x, b1.z - b0.z), ok = lit && m2 > 0.4 && stopped;
+    console.log(`${ok ? 'ok  ' : 'FAIL'} travel: on-screen arrows`, JSON.stringify({ lit, moved: +m2.toFixed(2), stopped }));
+    if (!ok) fails.push('travel: on-screen arrows');
+    await page.evaluate(async () => { window.__gaga.app.comeBack(); }); await page.evaluate(arrive15);
+  } catch (e) { fails.push('travel: arrows ' + e.message.split('\n')[0]); console.log('FAIL travel: arrows', e.message.split('\n')[0]); }
 }
 await step('travel: class of 6 wanders 14 s', `(async () => { const G = window.__gaga, a = G.app, B = G.studio.bounds, obs = G.studio.obstacles || []; await a.setEnsemble(5); a.setWander(true); let minD = 9, out = 0, inObs = 0, n = 0; const figs = () => [G.soloist, ...G.ensemble.map((m) => m.fig)];
   const t0 = performance.now(); while (performance.now() - t0 < 14000) { const ps = figs().map((f) => (${pelvisXZ})(f)); for (let i = 0; i < ps.length; i++) { const p = ps[i]; if (p.x < B.minX + 0.2 || p.x > B.maxX - 0.2 || p.z < B.minZ + 0.2 || p.z > B.maxZ - 0.2) out++; if (obs.some((o) => p.x > o.minX && p.x < o.maxX && p.z > o.minZ && p.z < o.maxZ)) inObs++; for (let j = i + 1; j < ps.length; j++) minD = Math.min(minD, Math.hypot(p.x - ps[j].x, p.z - ps[j].z)); } n++; await ${wait(100)}; }

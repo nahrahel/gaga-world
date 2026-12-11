@@ -1089,3 +1089,34 @@ kbd { display: inline-grid; place-items: center; min-width: 24px; height: 24px; 
   .travel-row .switch.is-on .switch-knob { transform: translateX(16px); }
   .travel-row .btn-comeback { height: 44px; }
 }
+
+/* Steering arrows: an inverted T at the lower left, held like the arrow keys (which light them up too). */
+.steer-pad {
+  position: fixed; z-index: 21; left: var(--gl); bottom: var(--gb);
+  display: grid; grid-template-columns: repeat(3, 40px); grid-template-rows: repeat(2, 40px); gap: 4px;
+  transition: opacity var(--t-med) var(--ease), visibility 0s;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.steer-pad.is-off { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity var(--t-med) var(--ease), visibility 0s linear var(--t-med); }
+.ui.is-replaying .steer-pad { opacity: 0; visibility: hidden; pointer-events: none; }
+.steer-btn {
+  display: grid; place-items: center; border-radius: 12px; color: var(--ink-2);
+  background: var(--glass); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); box-shadow: var(--shadow);
+  transition: background var(--t-fast, 120ms) var(--ease), color var(--t-fast, 120ms) var(--ease), transform var(--t-fast, 120ms) var(--ease);
+}
+.steer-btn:hover { color: var(--ink); }
+.steer-btn.is-on, .steer-btn:active { background: var(--ink); color: var(--paper); transform: scale(0.95); }
+.steer-btn .ico { width: 18px; height: 18px; }
+.steer-f { grid-column: 2; grid-row: 1; }
+.steer-l { grid-column: 1; grid-row: 2; }
+.steer-b { grid-column: 2; grid-row: 2; }
+.steer-r { grid-column: 3; grid-row: 2; }
+.steer-b .ico { rotate: 180deg; }
+.steer-l .ico { rotate: -90deg; }
+.steer-r .ico { rotate: 90deg; }
+.ui.is-touch .steer-pad { grid-template-columns: repeat(3, 46px); grid-template-rows: repeat(2, 46px); }
+@media (max-width: 820px) {
+  /* above the word strip and the study bar, on the right where a thumb rests */
+  .steer-pad { left: auto; right: var(--gr); bottom: calc(var(--gb) + var(--sb-h, 50px) + var(--strip-h, 60px) + 18px); }
+  .ui[data-panel] .steer-pad { opacity: 0; visibility: hidden; pointer-events: none; }
+}

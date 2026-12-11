@@ -932,7 +932,7 @@ export function createUI(opts = {}) {
   }
   const studybar = el('div', { class: 'studybar panel', role: 'toolbar', 'aria-label': 'Study controls' },
     pauseBtn, stepBtn, el('span', { class: 'sb-rule' }), speedSeg, el('span', { class: 'sb-rule' }), viewBtn, el('span', { class: 'sb-rule' }), trailsBtn, x?.echoesBtn, mapBtn, x ? el('span', { class: 'sb-rule' }) : null, x?.replayBtn);
-  chrome.append(legend, studybar, x?.replayBar, x?.placePop);
+  chrome.append(legend, studybar, x?.replayBar, x?.placePop, x?.steerPad);
 
   const viewBtns = new Map();
   const viewsPop = el('div', { class: 'pop views', role: 'dialog', 'aria-label': 'Angle and ways to watch', tabindex: '-1' },

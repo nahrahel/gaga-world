@@ -458,21 +458,30 @@ export function createGait({ performers }) {
         const al = Math.min(2.0, Math.asin(Math.min(1, RC / dist)) + (dist < RC ? 2 * (RC - dist) : 0));
         if (side * del > -al) { const a = aq - side * al; dx = Math.sin(a); dz = Math.cos(a); }
       }
-      let ax = 0, az = 0, slow = 1;
+      let turn = 0, slow = 1;
+      const dx0 = dx, dz0 = dz, vs = Math.max(0.5, Math.min(s, G.v0e));
       for (let qi = 0, QL = all(); qi < QL.length; qi++) { const Q = QL[qi];
         if (Q === P || !occupies(Q)) continue;
         const q = pelvisWorld(Q), rx = q.x - x, rz = q.z - z, dist = Math.hypot(rx, rz);
-        if (dist > 3) continue;
-        const along = rx * dx + rz * dz, perp = rx * dz - rz * dx; // perp > 0: the other is on the left of the way
+        if (dist > 7) continue;
+        const along = rx * dx0 + rz * dz0, perp = rx * dz0 - rz * dx0; // perp > 0: the other is on the left of the way
         if (dist < 1.35 && along > 0.1 && Math.abs(perp) < PERF + 0.1) slow = Math.min(slow, clamp((dist - 0.74) / 0.6, 0, 1));
         if (standing(Q)) continue;
-        if (along > -0.2 && along < 2.6 && Math.abs(perp) < 1.0) {
-          const side = Math.abs(perp) < 0.08 ? 1 : Math.sign(perp); // +1: steer to the right
-          const k = (1 - Math.abs(perp)) * (1 - clamp(along / 2.6, 0, 1)) * 1.3;
-          ax += side * -dz * k; az += side * dx * k;
-        }
+        // bodies on the move: where both would be closest if each kept its way; inside PASS, bear off early and
+        // gently by the angle that makes up this body's half of the miss (the other makes up its own half)
+        const H = Q.gt, vrx = H.vx - vs * dx0, vrz = H.vz - vs * dz0, vr2 = vrx * vrx + vrz * vrz;
+        if (vr2 < 1e-4) continue;
+        const tca = -(rx * vrx + rz * vrz) / vr2;
+        if (!(tca > 0 && tca < LOOK)) continue;
+        const mx = rx + vrx * tca, mz = rz + vrz * tca, dmin = Math.hypot(mx, mz);
+        if (dmin >= PASS) continue;
+        // +1: bear right, the other passes on the left. A near tie (paths meeting dead on) goes by the side the other
+        // is on now, and dead ahead both bear right, so two bodies never dodge the same way
+        const cr = mx * dz0 - mz * dx0, side = Math.abs(cr) >= 0.15 ? Math.sign(cr) : Math.abs(perp) >= 0.06 ? Math.sign(perp) : 1;
+        const urg = 1 - smoothstep(LOOK * 0.55, LOOK, tca);
+        turn += side * Math.atan2(0.5 * (PASS - dmin), Math.max(0.35, tca) * vs) * urg;
       }
-      if (ax || az) { dx += ax; dz += az; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l; }
+      if (turn) { const a = clamp(turn, -0.75, 0.75), c = Math.cos(a), sn = Math.sin(a); dx = dx0 * c - dz0 * sn; dz = dz0 * c + dx0 * sn; }
       // walls and boxes: slow before them, slide along them
       const t = rayClear(x, z, dx, dz), sm = Math.sqrt(2 * 2.0 * Math.max(0, t - 0.04));
       if (sm < s) s = sm;
@@ -485,6 +494,7 @@ export function createGait({ performers }) {
     G.ndx = dx; G.ndz = dz; G.sd = want ? s : 0; G.want = want; G.faceOnly = faceOnly;
   }
   const RC = 0.95; // passing distance round a standing body (its dance sways the pelvis a little)
+  const PASS = 1.05, LOOK = 3.0; // passing distance between bodies on the move, and how far ahead (s) they look
   function standing(Q) { const H = Q.gt; return !H || !active(H) || H.v < 0.25; }
   function occupies(Q) {
     if (!Q.figure || !Q.figure.object3d) return false;

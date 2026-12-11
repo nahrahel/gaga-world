@@ -1,6 +1,6 @@
 # Motion lab wave5
 
-2026-12-11T03:58:05.122Z. Fixed dt 1/60, seed 7. Full run: dev/lab/wave5.json (162 scenarios: the 104 older ones plus 58 travel runs). Regenerate with node dev/motion-lab.mjs --out wave5 --compare dev/lab/wave4.json --no-png, then keep this section. Contact sheet: dev/lab/wave5-sheet.png (side views over one stride: walk, strut, run, walk+snake, strut+float, run+shake).
+2026-12-11T04:26:16.763Z. Fixed dt 1/60, seed 7. Full run: dev/lab/wave5.json (162 scenarios: the 104 older ones plus 58 travel runs). Regenerate with node dev/motion-lab.mjs --out wave5 --compare dev/lab/wave4.json --no-png, then keep this section. Contact sheet: dev/lab/wave5-sheet.png (side views over one stride: walk, strut, run, walk+snake, strut+float, run+shake).
 
 ## Travel
 
@@ -21,8 +21,8 @@ Slide: horizontal drift of a heel, ball or toe tip while it stays within 8 mm of
 | w5 restart while settling | 1.03 | 92 | 1.9 / 1.9 | 26 | 0 | 1060 / - | 0 | - | 129 | 0.94 | 0 | 0 / 97.5 | 1556 | - | 0 | yes |
 | w5 run stop | 2.39 | 151 | 1.3 / 1.3 | 25 | 0.12 | 1059 / - | 0 | - | 0 | 1 | 0 | 0 / 20 | 2205 | - | 0 | yes |
 | w5 wander 60 s | 1.06 | 100 | 1.8 / 2.1 | 34 | 0 | 73 / 428 | 0 | - | 171 | 0.94 | 0 | 0 / 48 | 1810 | - | 0 | yes |
-| w5 class wander | 1.03 | 100 | 1.8 / 2.3 | 31 | 0 | 6 / - | 0 | 0.97 | 169 | 0.93 | 0 | 0 / 52.5 | 1819 | - | 0 | yes |
-| w5 head on | 1.08 | 119 | 0.4 / 0.4 | 25 | 0 | 878 / - | 0 | 0.72 | 46 | 0.98 | 0 | 4.3 / 72.9 | 1237 | 0.18 | 0 | yes |
+| w5 class wander | 1.03 | 100 | 1.8 / 2.3 | 31 | 0 | 6 / - | 0 | 0.94 | 169 | 0.93 | 0 | 0 / 52.5 | 1819 | - | 0 | yes |
+| w5 head on | 1.08 | 101 | 0.5 / 0.5 | 24 | 0 | 882 / - | 0 | 0.82 | 48 | 1 | 0 | 0 / 60 | 1280 | 0.13 | 0 | yes |
 | w5 past the join figure | 1.08 | 103 | 0.7 / 0.7 | 26 | 0 | 900 / - | 0 | 0.93 | 64 | 1 | 0 | 0 / 45 | 1358 | 0.16 | 0 | yes |
 | w5 obstacles | 1.04 | 94 | 0.5 / 1.6 | 33 | 0 | 46 / 227 | 0 | - | 121 | 0.83 | 0 | 0 / 57.7 | 1277 | 0.04 | 0 | yes |
 | w5 come back | 1.09 | 100 | 3.4 / 3.4 | 25 | 0 | 1516 / - | 0 | - | 177 | 0.95 | 0 | 0 / 70.9 | 1313 | - | 0 | yes |
@@ -71,4 +71,4 @@ Determinism with a command timeline (repeat runs, same hash): w5 figure 8 true, 
 
 Older scenarios against dev/lab/wave4.json: 104 of 104 bit-identical (same hash).
 
-Class of 6 traveling (headless Chromium): 0.2902 ms per frame, 0.0484 ms per performer.
+Class of 6 traveling (headless Chromium): 0.3097 ms per frame, 0.0516 ms per performer.

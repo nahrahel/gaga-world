@@ -9,7 +9,7 @@ Live: https://nahrahel.github.io/gaga-world/
 - Take a guided class that stacks and releases cues over 8 minutes.
 - Study any word at quarter, half or full speed, pause and step frame by frame, switch between 9 camera angles, and turn on motion trails or the sensation map.
 - Watch from Orbit, Walk at eye level, Join the class as a dancer (your cursor guides your hands), or let the Director frame the body part a word lives in.
-- Send the dancer across the room: click the floor, steer with W A S D or the arrow keys, or let it wander. It walks, struts or runs while the active words keep playing on the body.
+- Send the dancer across the room: click the floor, steer with the arrow keys, W A S D or the on-screen arrows, or let it wander. It walks, struts or runs while the active words keep playing on the body, and dancers on the move see each other coming and step aside early.
 - Paste a class transcript and the dancer performs its cues with subtitles, including "start walking in the space".
 - Move between 5 places (daylight studio, white room, black box, rooftop at dusk, shore at dawn), set the light, and shape every word at once with the size, tempo and level dials.
 - Fill the room with a class of up to 6, click any body to start a movement there, leave echoes of past poses, replay the last 30 seconds, save a photo, and share a link that rebuilds the setup.
