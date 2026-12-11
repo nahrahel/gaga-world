@@ -23,7 +23,10 @@ const step = async (name, fn) => {
 const finite = `(() => { const G = window.__gaga; for (const f of [G.soloist, ...G.ensemble.map((m) => m.fig)]) for (const b of f.bones) { const q = b.quaternion, p = b.position; if (!Number.isFinite(q.x + q.y + q.z + q.w + p.x + p.y + p.z)) return false; } return true; })()`;
 const wait = (ms) => `new Promise((r) => setTimeout(r, ${ms}))`;
 
-await step('enter the studio', `(async () => { const b = document.querySelector('.path[data-path="explore"]'); b?.click(); await ${wait(1200)}; return !!b; })()`);
+// Addresses are on for the built page (served like GitHub Pages: node dev/serve.mjs), off for /src/.
+const ROUTED = !/\/(src|dev)\//.test(new URL(url).pathname);
+const home = new URL('.', url).pathname;
+await step('enter the studio', `(async () => { const b = document.querySelector('.path[data-path="explore"]'); b?.click(); await ${wait(1200)}; if (${ROUTED} && location.pathname !== '${home}explore') throw new Error('address ' + location.pathname); return { found: !!b, path: location.pathname }; })()`);
 const places = await step('list places', `window.__gaga.app.locations.map((l) => l.id)`) || ['studio'];
 const mem = {};
 for (const pass of [1, 2]) for (const id of [...places.slice(1), places[0]]) {
@@ -50,7 +53,8 @@ await step('travel: each gait reaches a far point', `(async () => { const G = wi
     if (!(${finite})) throw new Error('NaN in ' + g); out[g] = { s: +((performance.now() - t0) / 1000).toFixed(1), off: +d.toFixed(2) }; }
   a.setGait('walk'); a.comeBack(); await ${arrive(15000)}; return out; })()`);
 await step('travel: a wall clamps the target', `(async () => { const G = window.__gaga, a = G.app, B = G.studio.bounds; const tgt = a.walkTo({ x: B.maxX + 0.8, z: (B.minZ + B.maxZ) / 2 }); if (!tgt) throw new Error('refused'); if (tgt.x > B.maxX - 0.3) throw new Error('target in the wall ' + tgt.x.toFixed(2)); await ${arrive(15000)}; const p = (${pelvisXZ})(G.soloist); if (p.x > B.maxX - 0.25) throw new Error('pelvis at the wall ' + p.x.toFixed(2)); a.comeBack(); await ${arrive(15000)}; return +tgt.x.toFixed(2); })()`);
-await step('travel: steering moves, release stops', `(async () => { const G = window.__gaga, a = G.app; const p0 = (${pelvisXZ})(G.soloist), h = a.travel().heading; a.steer({ x: Math.sin(h), z: Math.cos(h) }); await ${wait(2500)}; const p1 = (${pelvisXZ})(G.soloist); a.steer(null); await ${wait(2800)}; const t = a.travel(); const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z); if (moved < 0.8) throw new Error('moved only ' + moved.toFixed(2)); if (t.moving) throw new Error('still moving after release'); a.comeBack(); await ${arrive(15000)}; return { moved: +moved.toFixed(2) }; })()`);
+// steer toward the middle of the room: the step before leaves the dancer at a wall, facing it
+await step('travel: steering moves, release stops', `(async () => { const G = window.__gaga, a = G.app, B = G.studio.bounds; const p0 = (${pelvisXZ})(G.soloist); const dx = (B.minX + B.maxX) / 2 - p0.x, dz = (B.minZ + B.maxZ) / 2 - p0.z, dl = Math.hypot(dx, dz) || 1; a.steer({ x: dx / dl, z: dz / dl }); await ${wait(2500)}; const p1 = (${pelvisXZ})(G.soloist); a.steer(null); await ${wait(2800)}; const t = a.travel(); const moved = Math.hypot(p1.x - p0.x, p1.z - p0.z); if (moved < 0.8) throw new Error('moved only ' + moved.toFixed(2)); if (t.moving) throw new Error('still moving after release'); a.comeBack(); await ${arrive(15000)}; return { moved: +moved.toFixed(2) }; })()`);
 { // a click on the floor, through the real pointer path: a spot near the soloist that the canvas owns on screen
   const pt = await step('travel: floor point on screen', `(async () => { const G = window.__gaga, B = G.studio.bounds; await ${wait(1500)}; const p = (${pelvisXZ})(G.soloist), r = G.renderer.domElement.getBoundingClientRect();
     for (const [dx, dz] of [[1.4, 0.9], [-1.4, 0.9], [1.4, -0.9], [-1.4, -0.9], [0, 1.5], [0, -1.5]]) { const x = Math.min(B.maxX - 0.8, Math.max(B.minX + 0.8, p.x + dx)), z = Math.min(B.maxZ - 0.8, Math.max(B.minZ + 0.8, p.z + dz)); const v = new G.THREE.Vector3(x, 0, z).project(G.camera); const sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height; if (v.z < 1 && document.elementFromPoint(sx, sy) === G.renderer.domElement) return { x: sx, y: sy, wx: +x.toFixed(2), wz: +z.toFixed(2) }; }
@@ -111,6 +115,13 @@ await step('transcript plays', `(async () => { const { parseTranscript, SAMPLE_T
     console.log('     after reload', JSON.stringify(after));
     if (!before || after.place !== before.place || !after.words) fails.push('GPU reset did not restore the setup');
   } catch (e) { fails.push('GPU reset reload: ' + e.message.split('\n')[0]); }
+}
+if (ROUTED) {
+  await step('logo goes home', `(async () => { document.querySelector('.topbar .brand').click(); await ${wait(1200)}; const e = document.querySelector('.entry'); const on = window.__gaga.engine.getLayers().filter((l) => l.target > 0).map((l) => l.id).join(); if (location.pathname !== '${home}' || !e || e.classList.contains('is-leaving') || +getComputedStyle(e).opacity < 0.9) throw new Error('not home: ' + location.pathname); if (on !== 'groove') throw new Error('landing words ' + on); return { path: location.pathname, on }; })()`);
+  await page.goBack(); await page.waitForTimeout(1500);
+  await step('back returns to explore', `(async () => { if (location.pathname !== '${home}explore' || document.querySelector('.ui').classList.contains('is-pre')) throw new Error('at ' + location.pathname); return location.pathname; })()`);
+  await page.goto(new URL('study/snake', url).href, { waitUntil: 'load' }); await page.waitForFunction(() => window.__gaga && window.__gaga.app, null, { timeout: 30000 }); await page.waitForTimeout(1500);
+  await step('deep link study/snake', `(async () => { if (location.pathname !== '${home}study/snake' || document.querySelector('.ui').dataset.panel !== 'card') throw new Error('at ' + location.pathname + ' panel ' + document.querySelector('.ui').dataset.panel); return location.pathname; })()`);
 }
 console.log(errs.length ? 'console errors:\n' + errs.slice(0, 20).join('\n') : 'no console errors');
 console.log(fails.length ? `FAILED: ${fails.join(' | ')}` : 'selftest passed');

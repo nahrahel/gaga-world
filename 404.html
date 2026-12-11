@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Gaga World</title><meta name="robots" content="noindex">
+<script>
+(function () {
+  var l = window.location, keep = /\.github\.io$/.test(l.hostname) ? 1 : 0;
+  var segs = l.pathname.split('/'), base = segs.slice(0, 1 + keep).join('/') + '/';
+  var rest = segs.slice(1 + keep).join('/').replace(/\.html$/, '').replace(/(^|\/)index$/, '').replace(/\/+$/, '');
+  var q = l.search ? '&' + l.search.slice(1) : '';
+  l.replace(base + (rest ? '?route=' + encodeURIComponent(rest) + q : (l.search || '')) + l.hash);
+})();
+</script>
+</head><body></body></html>

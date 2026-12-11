@@ -435,12 +435,13 @@ export function createExtras(c) {
   bus.on?.('enter', () => {
     if (store.get(HINT_KEY) === 'done') return;
     hintT = setTimeout(() => {
-      if (hintShown || host.dataset.cam === 'join') return;
+      if (hintShown || host.dataset.cam === 'join' || host.classList.contains('is-pre')) return;
       hintShown = true; store.set(HINT_KEY, 'done');
       touchHint.classList.add('is-on');
       hintT = setTimeout(hideHint, 7500);
     }, reduced() ? 1200 : 3200);
   });
+  bus.on?.('home', () => hideHint()); // back on the landing screen: a pending or showing hint goes
   safe(() => app.on('impulse', (e) => {
     hideHint(); store.set(HINT_KEY, 'done'); hintShown = true;
     const part = partName(e?.bone);

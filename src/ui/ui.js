@@ -14,6 +14,7 @@ import { createExtras } from './extras.js';
 const APP_NAME = ['Gaga', 'World'];
 const STORE_KEY = 'gaga-world:settings:v1';
 const COACH_KEY = 'gaga-world:coach:v1';
+const MORE_KEY = 'gaga-world:words-more:v1';
 let prefMaterial = null;
 const DEFAULTS = Object.freeze({ sensationMap: false, sound: true, volume: 0.7, material: 'charcoal', quality: 'high' });
 
@@ -257,10 +258,56 @@ export function createUI(opts = {}) {
   let entered = false, hidden = false, openPanel = null, cardId = null;
   const insetState = { raf: 0, last: '', clock: 0 };
   let layersNow = [], layerMap = new Map();
-  // The first word of the first class (float in the current vocabulary) gets the "start here" spot and plays on the landing screen.
-  const startId = (() => { for (const st of builtIn()[0]?.steps || []) { const k = Object.keys(st.set || {})[0]; if (k && vocab.some((v) => v.id === k)) return k; } return vocab[0]?.id; })();
+  // Groove gets the "start here" spot and plays on the landing screen (before, the first word of the first class, float).
+  const START_WORD = 'groove';
+  const startId = vocab.some((v) => v.id === START_WORD) ? START_WORD
+    : (() => { for (const st of builtIn()[0]?.steps || []) { const k = Object.keys(st.set || {})[0]; if (k && vocab.some((v) => v.id === k)) return k; } return vocab[0]?.id; })();
   const startWord = vocab.find((v) => v.id === startId);
   const study = { speed: 1, paused: false, trails: false, view: null, mode: cameras?.mode || 'orbit' };
+
+  // ---- addresses ----------------------------------------------------------------------------------
+  // Every way in has its own path under the bare address (the landing): explore, class/<id>, study/<word>, transcript.
+  // A study card that is open shows as study/<word>. The 404 page of the static host sends a deep link back as
+  // ?route=<path>, which is put back into the address bar here. The artifact build turns addresses off (GAGA_ROUTES).
+  const SECTIONS = ['explore', 'class', 'study', 'transcript'];
+  // (off on the unbundled pages under /src/ and /dev/, which a plain dev server cannot reload at a deeper path)
+  const routing = (() => { try { return window.GAGA_ROUTES !== false && /^https?:$/.test(location.protocol) && !/\/(src|dev)\//.test(location.pathname) && typeof history.replaceState === 'function'; } catch { return false; } })();
+  const BASE = (() => {
+    const segs = location.pathname.split('/');
+    const i = segs.findIndex((x, k) => k > 0 && SECTIONS.includes(x));
+    return i > 0 ? segs.slice(0, i).join('/') + '/' : location.pathname.replace(/[^/]*$/, '');
+  })();
+  const firstRoute = (() => {
+    let path = location.pathname.slice(BASE.length);
+    try {
+      const q = new URLSearchParams(location.search);
+      if (q.has('route')) {
+        path = q.get('route') || ''; q.delete('route');
+        const rest = q.toString();
+        if (routing) history.replaceState(null, '', BASE + path.replace(/^\/+/, '') + (rest ? '?' + rest : '') + location.hash);
+      }
+    } catch { /* ignore */ }
+    const parts = path.split('/').filter(Boolean);
+    return routing && SECTIONS.includes(parts[0]) ? parts.slice(0, 2) : [];
+  })();
+  let sectionRoute = firstRoute.length ? firstRoute : [];
+  const routeTitle = (parts) => {
+    if (parts[0] === 'explore') return 'Explore';
+    if (parts[0] === 'class') return scripts.find((x) => x.id === parts[1])?.title || 'Guided class';
+    if (parts[0] === 'study') return byId.get(parts[1])?.word || 'Study one word';
+    if (parts[0] === 'transcript') return 'Play a transcript';
+    return '';
+  };
+  function writeRoute(push = false) {
+    if (!routing) return;
+    const parts = entered && openPanel === 'card' && cardId ? ['study', cardId] : sectionRoute;
+    const path = BASE + parts.join('/');
+    const t = routeTitle(parts);
+    document.title = t ? `${t} · Gaga World` : 'Gaga World';
+    if (!push && location.pathname === path) return;
+    try { history[push ? 'pushState' : 'replaceState']({ gaga: parts }, '', path); } catch { /* a sandboxed frame */ }
+  }
+  function setSection(parts, push = false) { sectionRoute = parts.filter(Boolean); writeRoute(push); }
 
   // ---- tooltips ---------------------------------------------------------------------------------
   const tip = el('div', { class: 'tip', role: 'tooltip' });
@@ -364,19 +411,52 @@ export function createUI(opts = {}) {
     host.classList.add('is-entering');
     entry.classList.add('is-leaving');
     if (openPanel === 'about') closePanels();
-    setTimeout(() => { entry.remove(); host.classList.remove('is-entering'); queueInsets(); }, reduced() ? 0 : 1000);
+    setTimeout(() => { if (!entered) return; entry.remove(); host.classList.remove('is-entering'); queueInsets(); }, reduced() ? 0 : 1000);
     queueInsets();
     bus.emit('enter');
   }
-  function begin(path) {
+  let beginToken = 0;
+  function begin(path, arg = null, push = true) {
+    const tok = ++beginToken, later = (fn, ms) => setTimeout(() => { if (tok === beginToken && entered) fn(); }, reduced() ? 0 : ms);
     enter();
-    if (path === 'class' && firstClass) startClass(firstClass.id);
-    else if (path === 'transcript') setTimeout(() => showPanel('transcript'), reduced() ? 0 : 500);
+    if (path === 'class' && firstClass) {
+      const cls = builtIn().find((c) => c.id === arg) || firstClass;
+      setSection(['class', cls.id], push);
+      // a class brings its own first word: the landing word goes unless the class starts with it
+      const first = Object.keys(cls.steps?.find((st) => st.set)?.set || {});
+      if (startId && !first.includes(startId)) safe(() => engine?.setLayer?.(startId, 0));
+      startClass(cls.id);
+    } else if (path === 'transcript') { setSection(['transcript'], push); later(() => showPanel('transcript'), 500); }
     else if (path === 'study' && studyWord) {
-      // Study one word on its own: let the landing float go.
-      if (startId && startId !== studyWord.id) safe(() => engine?.setLayer?.(startId, 0));
-      setTimeout(() => { openCard(studyWord.id); showMe(studyWord.id); }, reduced() ? 0 : 450);
-    } else setTimeout(() => coachStart(), reduced() ? 0 : 900);
+      const w = byId.get(arg) || studyWord;
+      setSection(['study', w.id], push);
+      // Study one word on its own: let the landing word go.
+      if (startId && startId !== w.id) safe(() => engine?.setLayer?.(startId, 0));
+      later(() => { openCard(w.id); showMe(w.id); }, 450);
+    } else { setSection(['explore'], push); later(() => coachStart(), 900); }
+  }
+  // The logo, the browser's back button and the bare address all return to the landing screen, with the landing word.
+  function goHome(push = true) {
+    if (!entered) { setSection([], push); return; }
+    beginToken++;
+    safe(() => { if (teacher.state !== 'idle') teacher.stop(); });
+    closePanels();
+    safe(() => { if (coachStep >= 0) { coachStep = -1; coach.classList.remove('is-on'); railCoach.classList.remove('is-on'); delete host.dataset.coach; } });
+    safe(() => { if (app?.replay?.active) app.replay.exit(); });
+    safe(() => { if (app?.wander) app.setWander(false); });
+    safe(() => { if (study.paused) setPaused(false); if (study.speed !== 1) setSpeed(1, false); if (study.trails) setTrails(false); });
+    safe(() => { engine?.releaseAll?.(); if (startId) engine?.setLayer?.(startId, 0.35); });
+    entered = false;
+    host.classList.remove('is-entering');
+    host.classList.add('is-pre');
+    entry.classList.add('is-leaving');
+    if (!entry.isConnected) host.append(entry);
+    void entry.offsetWidth;
+    entry.classList.remove('is-leaving');
+    setSection([], push);
+    queueInsets();
+    bus.emit('home');
+    requestAnimationFrame(() => entry.querySelector('.path')?.focus({ preventScroll: true }));
   }
 
   // =================================================================================================
@@ -388,7 +468,9 @@ export function createUI(opts = {}) {
   const setBtn = el('button', { class: 'btn-icon', type: 'button', 'aria-label': 'Settings', 'aria-expanded': 'false', 'data-tip': 'Sound, how the figure looks, quality, and hiding the interface.', onclick: () => togglePanel('settings') }, icon('settings'));
   const helpBtn = el('button', { class: 'btn-icon', type: 'button', 'aria-label': 'Keyboard shortcuts', 'data-tip': 'Keyboard shortcuts. Press ? at any time.', onclick: () => togglePanel('help') }, el('span', { class: 'qmark', 'aria-hidden': 'true', text: '?' }));
   const topbar = el('header', { class: 'topbar' },
-    el('div', { class: 'brand', 'aria-label': APP_NAME.join(' ') }, el('span', { class: 'brand-a', text: APP_NAME[0] }), el('span', { class: 'brand-b', text: APP_NAME[1] })),
+    el('a', { class: 'brand', href: routing ? BASE : '#', 'aria-label': `${APP_NAME.join(' ')}, back to the start`, 'data-tip': 'Back to the start.',
+      onclick: (e) => { if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return; e.preventDefault(); goHome(); } },
+      el('span', { class: 'brand-a', text: APP_NAME[0] }), el('span', { class: 'brand-b', text: APP_NAME[1] })),
     el('div', { class: 'top-actions' }, classBtn, aboutBtn, el('span', { class: 'vrule', 'aria-hidden': 'true' }), x?.placeBtn, x?.photoBtn, el('span', { class: 'vrule', 'aria-hidden': 'true' }), setBtn, helpBtn));
   chrome.append(topbar);
 
@@ -541,6 +623,7 @@ export function createUI(opts = {}) {
     addCue(c.text, released.map((id) => byId.get(id)?.word || id));
   });
   teacher.on('start', ({ script }) => {
+    if (entered) setSection(isTranscript(script) ? ['transcript'] : ['class', script?.id]);
     subs.replaceChildren(); lastLine = null; classIds.clear();
     trTitle.textContent = script?.title || 'Class';
     host.classList.toggle('is-transcript', isTranscript(script));
@@ -553,6 +636,7 @@ export function createUI(opts = {}) {
   teacher.on('end', ({ reason }) => {
     classIds.clear();
     if (reason === 'restart') return;
+    if (entered && sectionRoute[0] === 'class') setSection(['explore']);
     host.classList.remove('is-transcript');
     toast(reason === 'complete' ? 'The class is over. The body keeps moving; release the layers when you are ready.' : 'Class ended. Your layers stay until you release them.', 4200);
     setTimeout(() => { if (teacher.state === 'idle') { host.classList.remove('is-teaching'); queueInsets(); } }, reason === 'complete' ? 3500 : 200);
@@ -717,16 +801,19 @@ export function createUI(opts = {}) {
     el('div', { class: 'rail-head' }, el('span', { class: 'eyebrow ink', text: 'Words' }), el('span', { class: 'rail-hint', text: host.classList.contains('is-touch') ? 'Tap to add, again to release' : 'Click to add, again to release. Keys 1 to 9.' })),
     el('div', { class: 'rail-scroll' }, railCoach, el('div', { class: 'tier-1' }, startGroup, groupsFor(1)), moreBtn, tier2Count ? tier2 : null));
   chrome.append(rail);
-  function setMore(on) {
+  function setMore(on, scroll = true) {
     rail.classList.toggle('is-more', on);
+    if (scroll) store.set(MORE_KEY, on ? 'open' : 'collapsed');
     if (!moreBtn) return;
     moreBtn.setAttribute('aria-expanded', on ? 'true' : 'false');
-    moreBtn.querySelector('.more-label').textContent = on ? 'Fewer words' : 'More words';
-    moreBtn.setAttribute('data-tip', on ? 'Show only the words a first class uses.' : `Show ${tier2Count} more words from later in a class.`);
+    moreBtn.querySelector('.more-label').textContent = on ? 'Collapse list' : 'More words';
+    moreBtn.querySelector('.more-count').hidden = on;
+    moreBtn.setAttribute('data-tip', on ? `Hide the ${tier2Count} words from later in a class and keep the first-class words.` : `Show ${tier2Count} more words from later in a class.`);
     moreBtn.querySelector('.more-ico').innerHTML = svg(on ? 'minus' : 'plus');
-    if (on) requestAnimationFrame(() => tier2.scrollIntoView?.({ behavior: reduced() ? 'auto' : 'smooth', block: 'nearest', inline: 'start' }));
+    if (on && scroll) requestAnimationFrame(() => tier2.scrollIntoView?.({ behavior: reduced() ? 'auto' : 'smooth', block: 'nearest', inline: 'start' }));
   }
-  setMore(false);
+  // every word shows by default; Collapse keeps only the first-class words, and the choice is remembered
+  setMore(store.get(MORE_KEY) !== 'collapsed', false);
 
   function toggleWord(id) {
     const wasOn = !!layerMap.get(id) && layerMap.get(id).target > 0;
@@ -852,6 +939,7 @@ export function createUI(opts = {}) {
     syncCard();
     card.querySelector('.card-scroll').scrollTop = 0;
     if (focus) requestAnimationFrame(() => card.focus({ preventScroll: true }));
+    writeRoute();
   }
   function syncCard() {
     if (openPanel !== 'card' || !cardParts) return;
@@ -1181,7 +1269,7 @@ export function createUI(opts = {}) {
     const s = COACH[coachStep];
     const startOn = startId && layerMap.get(startId)?.target > 0;
     const text = s.id === 'word'
-      ? (startOn ? `The body is in ${startWord.word}, where most classes begin. Add a second word and watch it stack.` : `Start with ${startWord?.word || 'any word'}, where most classes begin. Each word you add stacks on the last.`)
+      ? (startOn ? `The body is in ${startWord.word}. Add a second word and watch it stack.` : `Start with ${startWord?.word || 'any word'}. Each word you add stacks on the last.`)
       : s.text;
     host.dataset.coach = s.id;
     // Desktop step 1 sits inside the word list, so nothing covers the stage.
@@ -1260,6 +1348,7 @@ export function createUI(opts = {}) {
     hidePreview();
     if (name !== 'card') requestAnimationFrame(() => p.focus({ preventScroll: true }));
     queueInsets(); setTimeout(queueInsets, 700);
+    writeRoute();
   }
   function closePanels(only) {
     if (!openPanel || (only && openPanel !== only)) return;
@@ -1278,6 +1367,7 @@ export function createUI(opts = {}) {
     card.classList.remove('is-peek');
     host.classList.remove('has-peek');
     queueInsets(); setTimeout(queueInsets, 600);
+    if (closed === 'card') writeRoute();
   }
   function togglePanel(name) { if (openPanel === name) closePanels(); else showPanel(name); }
   document.addEventListener('pointerdown', (e) => {
@@ -1429,8 +1519,22 @@ export function createUI(opts = {}) {
   }
   if (x) { x.onPlace = () => { syncMaterialFromFigure(); queueInsets(); }; safe(syncMaterialFromFigure); }
 
-  // The landing screen shows the dancer floating before anyone enters.
+  // The landing screen shows the dancer in the landing word (groove) before anyone enters.
   if (startId) safe(() => engine?.setLayer?.(startId, 0.35));
+  // A deep link goes straight in. Sound needs a gesture, so it starts on the first touch or key.
+  if (firstRoute.length) setTimeout(() => {
+    if (entered) return;
+    begin(firstRoute[0], firstRoute[1], false);
+    const go = () => { removeEventListener('pointerdown', go, true); removeEventListener('keydown', go, true); if (settings.sound) safe(() => { const pr = audio?.start?.(); if (pr?.catch) pr.catch(() => {}); }); };
+    addEventListener('pointerdown', go, true); addEventListener('keydown', go, true);
+  }, 0);
+  else writeRoute();
+  if (routing) addEventListener('popstate', () => {
+    const parts = location.pathname.slice(BASE.length).split('/').filter(Boolean);
+    if (!SECTIONS.includes(parts[0])) { goHome(false); return; }
+    if (!entered) { begin(parts[0], parts[1], false); return; }
+    if (parts[0] !== sectionRoute[0]) { goHome(false); begin(parts[0], parts[1], false); }
+  });
 
   syncSettingsUI();
   applySetting('material');
