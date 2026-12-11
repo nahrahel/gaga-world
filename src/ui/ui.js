@@ -334,13 +334,13 @@ export function createUI(opts = {}) {
   // =================================================================================================
   const firstClass = builtIn()[0];
   const studyWord = vocab.find((v) => v.region === 'center' && (v.tier || 1) === 1) || vocab[0];
-  const pathBtn = (n, title, desc, onclick, cls = '') => el('button', { class: `path ${cls}`.trim(), type: 'button', onclick },
+  const pathBtn = (n, title, desc, onclick, cls = '', key = '') => el('button', { class: `path ${cls}`.trim(), type: 'button', 'data-path': key, onclick },
     el('span', { class: 'path-n', text: n }), el('span', { class: 'path-text' }, el('span', { class: 'path-title', text: title }), el('span', { class: 'path-desc', text: desc })), icon('arrow', 'path-arrow'));
   const paths = el('div', { class: 'paths', role: 'group', 'aria-label': 'Ways to begin' },
-    firstClass ? pathBtn('01', 'Start the guided class', `${firstClass.title}${firstClass.minutes ? `, ${firstClass.minutes} minutes` : ''}. Words arrive one by one and you watch them stack.`, () => begin('class'), 'is-primary') : null,
-    pathBtn(firstClass ? '02' : '01', 'Explore the words', 'Add and release words yourself, at your own pace.', () => begin('explore')),
-    studyWord ? pathBtn(firstClass ? '03' : '02', 'Study one word', `${studyWord.word}: ${studyWord.gloss.charAt(0).toLowerCase()}${studyWord.gloss.slice(1)}. Slowed down, with what to watch for.`, () => begin('study')) : null,
-    pathBtn(String((firstClass ? 1 : 0) + 1 + 1 + (studyWord ? 1 : 0)).padStart(2, '0'), 'Play a transcript', 'Paste a class transcript. The dancer performs its cues, and each take moves differently.', () => begin('transcript')),
+    pathBtn('01', 'Explore the World of Gaga', 'Walk the studio and add or release words yourself, at your own pace.', () => begin('explore'), 'is-primary', 'explore'),
+    firstClass ? pathBtn('02', 'Start a guided class', `${firstClass.title}${firstClass.minutes ? `, ${firstClass.minutes} minutes` : ''}. Words arrive one by one and you watch them stack.`, () => begin('class'), '', 'class') : null,
+    studyWord ? pathBtn(firstClass ? '03' : '02', 'Study one word', `${studyWord.word}: ${studyWord.gloss.charAt(0).toLowerCase()}${studyWord.gloss.slice(1)}. Slowed down, with what to watch for.`, () => begin('study'), '', 'study') : null,
+    pathBtn(String(1 + (firstClass ? 1 : 0) + 1 + (studyWord ? 1 : 0)).padStart(2, '0'), 'Play a transcript', 'Paste a class transcript. The dancer performs its cues, and each take moves differently.', () => begin('transcript'), '', 'transcript'),
   );
   const entry = el('section', { class: 'entry', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'entry-title' },
     el('div', { class: 'entry-wash' }),

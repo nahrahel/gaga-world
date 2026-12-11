@@ -397,7 +397,7 @@ export function createRig(THREE) {
         hang.copy(DOWN).applyQuaternion(qinv.copy(P.wq[C.clav]).invert());
         uDir.lerp(hang, h).normalize();
       }
-      if (uDir.dot(C.armDir) < -0.93) { uDir.addScaledVector(Z, 0.4).normalize(); } // stay away from the swing singularity
+      { const sk = smoothstep01((-uDir.dot(C.armDir) - 0.86) / 0.1); if (sk > 0) uDir.addScaledVector(Z, 0.4 * sk).normalize(); } // stay away from the swing singularity (eased in, no jump)
       q3.setFromUnitVectors(C.armDir, uDir);
       let tw = c[o + A.UTW];
       // droop: roll the upper arm so the elbow bend points toward the floor (forearm and hand dangle from a floating arm)

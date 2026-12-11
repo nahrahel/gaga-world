@@ -23,7 +23,7 @@ const step = async (name, fn) => {
 const finite = `(() => { const G = window.__gaga; for (const f of [G.soloist, ...G.ensemble.map((m) => m.fig)]) for (const b of f.bones) { const q = b.quaternion, p = b.position; if (!Number.isFinite(q.x + q.y + q.z + q.w + p.x + p.y + p.z)) return false; } return true; })()`;
 const wait = (ms) => `new Promise((r) => setTimeout(r, ${ms}))`;
 
-await step('enter the studio', `(async () => { const b = [...document.querySelectorAll('.path')][1]; b?.click(); await ${wait(1200)}; return !!b; })()`);
+await step('enter the studio', `(async () => { const b = document.querySelector('.path[data-path="explore"]'); b?.click(); await ${wait(1200)}; return !!b; })()`);
 const places = await step('list places', `window.__gaga.app.locations.map((l) => l.id)`) || ['studio'];
 const mem = {};
 for (const pass of [1, 2]) for (const id of [...places.slice(1), places[0]]) {

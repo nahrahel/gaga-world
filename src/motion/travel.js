@@ -69,14 +69,15 @@ export function nodeOfBone(name) {
 export const NODE_BONE = NODES.map(n => n.replace(/^clav_/, 'clavicle_').replace(/^upper_/, 'upperarm_').replace(/^fore_/, 'forearm_').replace(/^fing_/, 'middle01_'));
 
 // a traveling pulse as one joint feels it: rises over the first part of D, swings through zero into a smaller counter
-// swing (follow-through, larger at the free ends), settles by about 1.65 D. Both lobes start and end with zero slope.
+// swing (follow-through, larger at the free ends), settles by about 1.65 D. Each lobe is two smootherstep halves (as
+// wide as a raised cosine), so it starts and ends with zero velocity and zero acceleration: no kick at the onset.
+const sms = (x) => x * x * x * (x * (6 * x - 15) + 10);
+const lobe = (u) => (u <= 0 || u >= 1 ? 0 : u < 0.5 ? sms(2 * u) : sms(2 - 2 * u));
 export function pulse(t, D, whip) {
   if (!(t > 0)) return 0;
   const u = t / D;
   if (u >= 1.65) return 0;
-  const a = u < 1 ? 0.5 - 0.5 * Math.cos(2 * Math.PI * u) : 0;
-  const b = u > 0.65 ? 0.5 - 0.5 * Math.cos(2 * Math.PI * (u - 0.65)) : 0;
-  return a - whip * b;
+  return lobe(u) - whip * lobe(u - 0.65);
 }
 
 // node gains (deg per unit push, meters for the pelvis offsets)

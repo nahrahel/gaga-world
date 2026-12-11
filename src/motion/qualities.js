@@ -13,23 +13,36 @@ const TAU = Math.PI * 2;
 const SFX = ['_L', '_R'];
 
 // fixed-rate history of a few values (for delayed sampling of integrated signals)
+// A fixed-rate history of up to 5 signals in dancer time. Samples sit on an exact h grid: each one is interpolated
+// between the last two pushes, so a frame that advances dancer time by less (or more) than h still stores the true
+// signal. read(age) is evaluated at the current dancer time minus age, between grid points with a Catmull-Rom cubic,
+// so a delayed copy moves every frame and stays C1 (no hold-then-jump stepping when the tempo is slow).
 export class DelayLine {
-  constructor(n, cap = 300, h = 1 / 60) { this.n = n; this.cap = cap; this.h = h; this.buf = new Float32Array(n * cap); this.head = 0; this.count = 0; this.tNext = -1e9; }
+  constructor(n, cap = 300, h = 1 / 60) {
+    this.n = n; this.cap = cap; this.h = h; this.buf = new Float32Array(n * cap); this.head = 0; this.count = 0; this.tNext = -1e9;
+    this.tPrev = 0; this.tNow = 0; this.prev = new Float64Array(5); this.live = new Float64Array(5);
+  }
   push(t, a, b = 0, c = 0, d = 0, e = 0) {
-    if (this.tNext < -1e8) this.tNext = t;
-    let guard = 8;
-    while (this.tNext <= t && guard--) {
-      const o = this.head * this.n, B = this.buf;
-      B[o] = a; if (this.n > 1) B[o + 1] = b; if (this.n > 2) B[o + 2] = c; if (this.n > 3) B[o + 3] = d; if (this.n > 4) B[o + 4] = e;
+    const L = this.live, P = this.prev, n = this.n, B = this.buf;
+    L[0] = a; L[1] = b; L[2] = c; L[3] = d; L[4] = e;
+    if (this.tNext < -1e8 || t < this.tPrev || t - this.tPrev > 8 * this.h) { this.tNext = t; this.tPrev = t; P.set(L); } // start or big jump: resync
+    const span = t - this.tPrev;
+    while (this.tNext <= t) {
+      const f = span > 1e-9 ? (this.tNext - this.tPrev) / span : 1, o = this.head * n;
+      for (let k = 0; k < n; k++) B[o + k] = P[k] + (L[k] - P[k]) * f;
       this.head = (this.head + 1) % this.cap; this.count = Math.min(this.cap, this.count + 1); this.tNext += this.h;
     }
-    if (this.tNext < t - this.h) this.tNext = t; // big jumps: resync
+    this.tPrev = t; this.tNow = t; P.set(L);
   }
+  at(j, k) { j = j < 0 ? 0 : j > this.count - 1 ? this.count - 1 : j; return this.buf[(((this.head - 1 - j) % this.cap + this.cap) % this.cap) * this.n + k]; }
   read(age, k) {
     if (this.count === 0) return 0;
-    const x = Math.max(0, age / this.h), i0 = Math.min(this.count - 1, Math.floor(x)), i1 = Math.min(this.count - 1, i0 + 1), f = x - Math.floor(x);
-    const p0 = ((this.head - 1 - i0) % this.cap + this.cap) % this.cap, p1 = ((this.head - 1 - i1) % this.cap + this.cap) % this.cap;
-    return this.buf[p0 * this.n + k] * (1 - f) + this.buf[p1 * this.n + k] * f;
+    const lead = this.tNow - (this.tNext - this.h); // how far the live value is ahead of the newest grid sample (0..h)
+    const x = (Math.max(0, age) - lead) / this.h; // grid samples back from the newest
+    if (x <= 0) { const f = lead > 1e-9 ? -x * this.h / lead : 0; return this.at(0, k) + (this.live[k] - this.at(0, k)) * Math.min(1, f); }
+    const j = Math.floor(x), u = x - j;
+    const p0 = this.at(j - 1, k), p1 = this.at(j, k), p2 = this.at(j + 1, k), p3 = this.at(j + 2, k);
+    return p1 + 0.5 * u * (p2 - p0 + u * (2 * p0 - 5 * p1 + 4 * p2 - p3 + u * (3 * (p1 - p2) + p3 - p0)));
   }
 }
 
@@ -392,46 +405,79 @@ Q.lena = {
 };
 
 // ---- snake of the spine: traveling waves pelvis <-> head, lateral and sagittal, sometimes twisting
+const SN_GL = [5, 4.2, 3.4], SN_GS = [7, 6, 5]; // neck01, neck02, head
+// critically damped follower on an array (exact for any dt); two in series keep position, velocity and acceleration continuous
+function damp2(x, v, tgt, w, dt) {
+  if (!(dt > 0)) return;
+  const e = Math.exp(-w * dt);
+  for (let i = 0; i < x.length; i++) { const d = x[i] - tgt[i], c = v[i] + w * d, t = c * dt; x[i] = tgt[i] + (d + t) * e; v[i] = (v[i] - w * t) * e; }
+}
 Q.snake = {
   attack: 2.0, release: 2.4, shapeGain: 0.45,
   shapes: { readyLow: 1.0, plie: 0.5, ready: 1.0, armsMid: 0.6, armsOut: 0.3 },
   armPrefs: { hang: 1.4, hangBack: 0.6, curveLow: 0.5, floatLow: 0.4 },
   regions: { spine: 1, pelvis: 0.5, head: 0.6, center: 0.4, arms: 0.3 },
   tempo: () => 0.32,
-  init(P) { P.q.snake = { pl: P.rng() * TAU, ps: P.rng() * TAU, pt: P.rng() * TAU, up: 1, hist: new DelayLine(3, 240, 1 / 60), crest: 4, crestV: 0 }; },
+  init(P) {
+    P.q.snake = { pl: P.rng() * TAU, ps: P.rng() * TAU, pt: P.rng() * TAU, up: 1, hist: new DelayLine(3, 240, 1 / 60), arm: new DelayLine(3, 90, 1 / 60), crest: 4, crestV: 0,
+      ag: { tg: new Float64Array(20), m: new Float64Array(20), mv: new Float64Array(20), c: new Float64Array(20), cv: new Float64Array(20), ok: false } };
+  },
   mod(P, v) { P.mods.loose += 0.15 * v; },
   gen(P, v) {
     const T = P.T, ts = P.ts, s0 = P.ns + 4000, st = P.q.snake, dts = P.dts;
-    st.pl += TAU * (0.3 + 0.06 * n2(ts * 0.07, s0)) * dts;
-    st.ps += TAU * (0.28 + 0.06 * n2(ts * 0.06, s0 + 1)) * dts;
-    st.pt += TAU * (0.16 + 0.06 * n2(ts * 0.05, s0 + 2)) * dts;
-    const al = 0.75 + 0.35 * n2(ts * 0.05, s0 + 3), as = 0.6 + 0.4 * n2(ts * 0.045, s0 + 4), at = 0.25 + 0.5 * Math.max(0, n2(ts * 0.04, s0 + 5));
-    const lat = al * Math.sin(st.pl) + 0.2 * n2(ts * 0.5, s0 + 6);
-    const sag = as * Math.sin(st.ps) + 0.2 * n2(ts * 0.45, s0 + 7);
-    const tw = at * Math.sin(st.pt);
+    // pure, even waves: the rate and the size drift slowly (tens of seconds), nothing faster rides on top
+    st.pl += TAU * (0.3 + 0.04 * n2(ts * 0.07, s0)) * dts;
+    st.ps += TAU * (0.28 + 0.04 * n2(ts * 0.06, s0 + 1)) * dts;
+    st.pt += TAU * (0.16 + 0.04 * n2(ts * 0.05, s0 + 2)) * dts;
+    const al = 0.8 + 0.2 * n2(ts * 0.04, s0 + 3), as = 0.65 + 0.3 * n2(ts * 0.04, s0 + 4), at = 0.25 + 0.5 * Math.max(0, n2(ts * 0.04, s0 + 5));
+    const lat = al * Math.sin(st.pl), sag = as * Math.sin(st.ps), tw = at * Math.sin(st.pt);
     st.hist.push(ts, lat, sag, tw);
     const upT = n1(ts * 0.03, s0 + 8) > -0.62 ? 1 : 0; // tail to head, only now and then head to tail
     st.up += (upT - st.up) * Math.min(1, dts * 0.7);
-    const d = 0.3; // seconds per spine segment; with the follower chain this makes about half a wavelength over the trunk
-    let maxA = 0, crest = 4;
+    // seconds per segment: about half a wavelength over the trunk (an S), then the neck and the head finish it, a
+    // little quicker and smaller, so the crown rides the wave instead of lolling with the chest
+    const d = 0.34, dn = 0.2;
+    const dl = (k) => k <= 6 ? k * d : 6 * d + (k - 6) * dn;
+    let maxA = 0, crest = 4, cl = 0, cs = 0, ct = 0;
     const eW = P.engW || 0, eK = P.engK || 0; // engines: the wave starts at the far engine and travels out both ways
+    // each joint's read delay glides to its target through two critically damped stages: when the engine moves, the
+    // wave re-roots over a few seconds and every joint keeps playing forward (a delay that jumped or swept fast
+    // would replay the history backwards, a visible wobble)
+    const ag = st.ag;
     for (let i = 0; i <= 9; i++) {
-      const dl = (k) => Math.min(k, 6) * d; // the neck and head ride on the follower chain from the chest
       let aU = dl(i), aD = dl(9) - dl(i);
       if (eW > 0) { const aO = Math.abs(dl(i) - dl(eK)); aU += (aO - aU) * eW; aD += (aO - aD) * eW; }
+      ag.tg[i] = aU; ag.tg[10 + i] = aD;
+    }
+    if (!ag.ok) { ag.m.set(ag.tg); ag.c.set(ag.tg); ag.ok = true; }
+    else { damp2(ag.m, ag.mv, ag.tg, 1.6, dts); damp2(ag.c, ag.cv, ag.m, 1.6, dts); }
+    for (let i = 0; i <= 9; i++) {
+      const aU = Math.max(0, ag.c[i]), aD = Math.max(0, ag.c[10 + i]);
       const L_ = st.up * st.hist.read(aU, 0) + (1 - st.up) * st.hist.read(aD, 0);
       const S_ = st.up * st.hist.read(aU, 1) + (1 - st.up) * st.hist.read(aD, 1);
       const W_ = st.up * st.hist.read(aU, 2) + (1 - st.up) * st.hist.read(aD, 2);
-      const gl = i === 0 ? 8 : i < 7 ? 6.2 : 6.5, gs = i === 0 ? 8 : i < 7 ? 11 : 8;
+      const gl = i === 0 ? 8 : i < 7 ? 6.2 : SN_GL[i - 7], gs = i === 0 ? 8 : i < 7 ? 11 : SN_GS[i - 7];
       T[T3(i, 1)] += v * gl * L_;
       T[T3(i, 0)] += v * gs * S_;
       T[T3(i, 2)] += v * 2.5 * W_;
+      if (i <= 6) { cl += v * gl * L_; cs += v * gs * S_; ct += v * 2.5 * W_; }
       const mag = Math.abs(L_) + 0.7 * Math.abs(S_);
       if (mag > maxA) { maxA = mag; crest = i; }
     }
     st.crestV += (crest - st.crestV) * Math.min(1, dts * 6);
-    // arms hang loose, a little lower and softer
-    for (let s = 0; s < 2; s++) { armAdd(T, s, A.EF, 8 * v); T[ac(s, A.HANG)] += 0.12 * v; }
+    // the arms finish the wave: the chest's tilt reaches the upper arm, then the elbow, then the wrist, each a beat
+    // later, the way loose arms answer a rolling spine
+    st.arm.push(ts, cl, cs, ct);
+    const uL = st.arm.read(0.22, 0), eL = st.arm.read(0.45, 0), wL = st.arm.read(0.7, 0);
+    const eS = st.arm.read(0.45, 1), wS = st.arm.read(0.7, 1), eT = st.arm.read(0.45, 2);
+    for (let s = 0; s < 2; s++) {
+      armAdd(T, s, A.UEL, -0.3 * SG[s] * uL);
+      armAdd(T, s, A.EF, 8 * v + 0.35 * SG[s] * eL + 0.2 * eS);
+      armAdd(T, s, A.FTW, 0.8 * SG[s] * eT);
+      armAdd(T, s, A.WF, 0.45 * wS);
+      armAdd(T, s, A.WA, 0.4 * SG[s] * wL);
+      T[ac(s, A.HANG)] += 0.06 * v;
+    }
     T[PY] -= 0.015 * v;
   },
   glow(P, v, push) {
