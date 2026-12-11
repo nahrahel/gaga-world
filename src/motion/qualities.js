@@ -1208,7 +1208,8 @@ Q.hotfloor = {
       const u = st.t / st.dur;
       if (u >= 1) { st.on = false; st.wait = (0.05 + rng() * 0.2) / Math.max(0.3, v); }
       else {
-        const e = Math.sin(Math.PI * u);
+        let e = Math.sin(Math.PI * u);
+        const gy = P.gt ? P.gt.y : 0; if (gy > 0) e += gy * (e * e - e); // traveling: the gait takes the steps, the hops ease in and out
         Ac[lc(st.side, L.LIFT)] += st.h * e; Ac[lc(st.side, L.LFWD)] += st.h * 0.25 * e;
         Ac[PX] += SG[1 - st.side] * 0.012 * e * v; Ac[PY] += 0.006 * e * v;
         Ac[ac(st.side, A.UEL)] += 8 * e * v; Ac[ac(1 - st.side, A.UEL)] += 4 * e * v;

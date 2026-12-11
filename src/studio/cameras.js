@@ -130,7 +130,20 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
     out.pos.copy(proxy.position); out.quat.copy(proxy.quaternion);
     camera.position.copy(out.pos); camera.quaternion.copy(out.quat); camera.updateMatrixWorld();
   }
+  // Travel leash: when the dancer walks off, the orbit camera comes along. Sway inside LEASH_R moves nothing, so a body
+  // dancing in place keeps a still camera; past it the camera takes the same steps, eased so starts and stops glide.
+  const LEASH_R = 0.35, leash = { has: false, x: 0, z: 0, px: 0, pz: 0 };
+  function leashStep(dt, apply) {
+    const p = soloistXZ(_v4);
+    if (!leash.has) { leash.has = true; leash.x = p.x; leash.z = p.z; leash.px = 0; leash.pz = 0; return; }
+    const dx = p.x - leash.x, dz = p.z - leash.z, d = Math.hypot(dx, dz);
+    if (d > LEASH_R) { const k = (d - LEASH_R) / d; leash.x += dx * k; leash.z += dz * k; leash.px += dx * k; leash.pz += dz * k; }
+    const k = damp(dt, 0.35), mx = leash.px * k, mz = leash.pz * k;
+    leash.px -= mx; leash.pz -= mz;
+    if (apply) { proxy.position.x += mx; proxy.position.z += mz; }
+  }
   function orbitPose(dt) {
+    leashStep(dt, !follow);
     const tgt = bonePos(focusBone, _v).add(focusOffset);
     const prev = _v3.copy(orbit.target);
     orbit.target.lerp(tgt, damp(dt, studyState ? (studyState.def.follow || 0.4) : 0.45));
@@ -353,7 +366,7 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
   }
 
   // ---- director -----------------------------------------------------------
-  const dir = { shot: null, t: 0, hold: 8, subj: new V3(), anchor: new V3(), history: [], az: 0, n: 0, seed: Math.random() * 100 };
+  const dir = { shot: null, t: 0, hold: 8, subj: new V3(), anchor: new V3(), history: [], az: 0, n: 0, seed: Math.random() * 100, last: new V3(), pel: new V3(), speed: 0, hasLast: false };
   function regionScores() {
     const r = (activity && activity.regions) || {};
     const s = {};
@@ -455,8 +468,13 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
     if (dir.t > dir.hold) startShot(false);
     const sh = dir.shot, s = Math.min(1, dir.t / dir.hold);
     const bp = bonePos(sh.bone, _v);
-    dir.subj.lerp(bp, damp(dt, sh.follow));
-    dir.anchor.lerp(bp, damp(dt, sh.anchor));
+    // a traveling subject: the camera position keeps up (a 2 s anchor would trail a runner by metres)
+    const pel = soloistXZ(dir.pel); // speed from the pelvis: a fast hand is dancing, a fast pelvis is traveling
+    if (dir.hasLast && dt > 0) dir.speed += (Math.min(4, Math.hypot(pel.x - dir.last.x, pel.z - dir.last.z) / dt) - dir.speed) * damp(dt, 0.4);
+    dir.last.copy(pel); dir.hasLast = true;
+    const mv = Math.max(0, dir.speed - 0.25);
+    dir.subj.lerp(bp, damp(dt, sh.follow / (1 + mv)));
+    dir.anchor.lerp(bp, damp(dt, sh.anchor / (1 + 2 * mv)));
     const anchor = _v2.copy(dir.anchor);
     if (!sh.rel) anchor.y = 0;
     const p = shotCam(sh, sh.az, s, sh.rel ? dir.anchor : anchor, want.pos);
@@ -588,6 +606,7 @@ export function createCameraRig(THREE, { camera, dom, studio: studioArg } = {}) 
       if (!next) return;
       studio = next; applyFar(); B = studio.bounds; CEIL = (studio.ceilingY ?? 5) - 0.25;
       if (studio.soloistSpot) spot.copy(studio.soloistSpot);
+      leash.has = false; dir.hasLast = false; dir.speed = 0;
       clampRoom(proxy.position, 0.3); clampRoom(out.pos, 0.18); clampRoom(want.pos, 0.18);
       if (trans.active) { clampRoom(trans.pos, 0.18); }
       if (mode === 'walk' && walk && walk.pos) { collide(walk.pos); }

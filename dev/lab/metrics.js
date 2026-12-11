@@ -547,6 +547,130 @@ function impulseTravel(rec, D) {
   return { n: out.length, refused: ev.filter(e => e.ok === false).length, meanRho: m('rho'), meanSpread: m('spread'), meanSettle: m('settle'), meanOriginPeak: m('originPeak'), events: out };
 }
 
+// ------------------------------------------------------------------ wave 5: travel
+// Slide: per contact phase of a heel or ball point (within 8 mm of the floor), the largest horizontal distance from
+// where it touched down; phases that overlap moving frames count as gait phases. Penetration: any tracked joint or foot
+// point inside an obstacle box or past a wall (raw geometry), and the pelvis margin to the 0.45 m wall and 0.35 m
+// obstacle standoffs. Performers: smallest pelvis to pelvis distance. COM between the feet: the COM inside the hull of
+// both feet's heel, ball and toe points (contact or not) with 3 cm tolerance, while moving.
+function travelMetrics(rec, D, spec, out) {
+  const { NP, NB } = rec, idx = D.idx, tr = rec.tr, TH = 0.008, rest = rec.restPts, nP = rec.nP, W = rec.world || {};
+  const mv = (k) => tr[k * 6 + 4] > 0.5;
+  const yP = (k, i) => rec.pts[(k * NP + i) * 3 + 1] - rest[i * 3 + 1];
+  const slides = [], slidesAll = []; let worst = 0, worstAt = null;
+  const land = [0, 0]; let mvT = 0, flight = 0, mvN = 0;
+  for (let i = 0; i < 4; i++) {
+    let ph = null;
+    const close = () => { if (!ph) return; slidesAll.push(ph.max); if (ph.mv) { slides.push(ph.max); if (ph.max > worst) { worst = ph.max; worstAt = POINTS[i] + '@' + ph.at.toFixed(2); } } ph = null; };
+    for (const k of idx) {
+      const o = (k * NP + i) * 3;
+      if (yP(k, i) < TH) {
+        if (!ph) ph = { x: rec.pts[o], z: rec.pts[o + 2], max: 0, at: rec.t[k], mv: false };
+        const d = Math.hypot(rec.pts[o] - ph.x, rec.pts[o + 2] - ph.z); if (d > ph.max) { ph.max = d; ph.at = rec.t[k]; }
+        if (mv(k)) ph.mv = true;
+      } else close();
+    }
+    close();
+  }
+  // landings, flight, moving time
+  const down = (k, s) => yP(k, s) < TH || yP(k, 2 + s) < TH || yP(k, 4 + s) < TH;
+  const prevDown = [true, true];
+  for (let j = 0; j < idx.length; j++) {
+    const k = idx[j], m = mv(k);
+    if (m) { mvN++; if (j > 0) mvT += rec.t[k] - rec.t[idx[j - 1]]; if (!down(k, 0) && !down(k, 1)) flight++; }
+    for (let s = 0; s < 2; s++) { const d = down(k, s); if (m && d && !prevDown[s]) land[s]++; prevDown[s] = d; }
+  }
+  // speed: pelvis world speed (1 s window) over the frames where the gait runs at least 90% of its top speed
+  const ti = spec.track || 0, pel = (k) => [rec.pel[(k * nP + ti) * 2], rec.pel[(k * nP + ti) * 2 + 1]];
+  let vmax = 0; for (const k of idx) if (mv(k)) vmax = Math.max(vmax, tr[k * 6 + 3]);
+  const cruise = [], gsp = [];
+  for (let j = 30; j < idx.length - 30; j++) {
+    const k = idx[j]; if (!mv(k) || tr[k * 6 + 3] < 0.9 * vmax) continue;
+    const a = pel(idx[j - 30]), b = pel(idx[j + 30]); cruise.push(Math.hypot(b[0] - a[0], b[1] - a[1]) / (rec.t[idx[j + 30]] - rec.t[idx[j - 30]])); gsp.push(tr[k * 6 + 3]);
+  }
+  // pelvis bob (pelvis height range) and cadence over the cruise frames
+  const pyC = []; let cl = 0, ct = 0, cn = 0, cf = 0; const pd2 = [true, true];
+  for (let j = 1; j < idx.length; j++) {
+    const k = idx[j]; const cr = mv(k) && tr[k * 6 + 3] >= 0.9 * vmax;
+    for (let s = 0; s < 2; s++) { const d = down(k, s); if (cr && d && !pd2[s]) cl++; pd2[s] = d; }
+    if (cr) { ct += rec.t[k] - rec.t[idx[j - 1]]; pyC.push(rec.p[(k * NB) * 3 + 1]); cn++; if (!down(k, 0) && !down(k, 1)) cf++; }
+  }
+  // heading continuity: travel heading rate, and the pelvis yaw in the world from frame to frame
+  let hRate = 0, yawStep = 0, py = null;
+  for (let j = 1; j < idx.length; j++) {
+    const k = idx[j], kp = idx[j - 1], dt = rec.t[k] - rec.t[kp];
+    hRate = Math.max(hRate, Math.abs(tr[k * 6 + 2] - tr[kp * 6 + 2]) / dt * R2D);
+    const o = (k * NB) * 4, x = rec.qW[o], y = rec.qW[o + 1], z = rec.qW[o + 2], w = rec.qW[o + 3];
+    const fx = 2 * (x * z + w * y), fz = 1 - 2 * (x * x + y * y), yaw = Math.atan2(fx, fz);
+    if (py != null) { let d = yaw - py; d -= 2 * Math.PI * Math.round(d / (2 * Math.PI)); yawStep = Math.max(yawStep, Math.abs(d) * R2D); }
+    py = yaw;
+  }
+  // walls, obstacles, performers
+  const b = W.bounds, obs = W.obstacles || [];
+  let wallM = 1e9, obsM = 1e9, pen = 0, penWhat = null, minPerf = 1e9, minPerfAt = null;
+  for (const k of idx) {
+    for (let i = 0; i < nP; i++) {
+      const x = rec.pel[(k * nP + i) * 2], z = rec.pel[(k * nP + i) * 2 + 1];
+      if (b) wallM = Math.min(wallM, x - b.minX - 0.45, b.maxX - 0.45 - x, z - b.minZ - 0.45, b.maxZ - 0.45 - z);
+      for (const o of obs) { const ex = Math.max(o.minX - x, 0, x - o.maxX), ez = Math.max(o.minZ - z, 0, z - o.maxZ), inside = ex === 0 && ez === 0; obsM = Math.min(obsM, (inside ? -Math.min(x - o.minX, o.maxX - x, z - o.minZ, o.maxZ - z) : Math.hypot(ex, ez)) - 0.35); }
+      for (let j = i + 1; j < nP; j++) { const d = Math.hypot(x - rec.pel[(k * nP + j) * 2], z - rec.pel[(k * nP + j) * 2 + 1]); if (d < minPerf) { minPerf = d; minPerfAt = `${i}-${j}@${rec.t[k].toFixed(2)}`; } }
+    }
+    // every tracked joint of the recorded performer and its foot points against the raw geometry
+    const chk = (x, z, what) => {
+      let d = 0;
+      if (b) d = Math.max(d, b.minX - x, x - b.maxX, b.minZ - z, z - b.maxZ);
+      for (const o of obs) if (x > o.minX && x < o.maxX && z > o.minZ && z < o.maxZ) d = Math.max(d, Math.min(x - o.minX, o.maxX - x, z - o.minZ, o.maxZ - z));
+      if (d > pen) { pen = d; penWhat = what + '@' + rec.t[k].toFixed(2); }
+    };
+    for (let bb = 0; bb < NB; bb++) chk(rec.p[(k * NB + bb) * 3], rec.p[(k * NB + bb) * 3 + 2], TRACK[bb]);
+    for (let i = 0; i < NP; i++) chk(rec.pts[(k * NP + i) * 3], rec.pts[(k * NP + i) * 3 + 2], POINTS[i]);
+  }
+  // COM between the feet while moving; reach drop; stance knee
+  let between = 0, nb = 0; const rd = [], kneeSt = [];
+  for (const k of idx) {
+    if (!mv(k)) continue;
+    const pts = []; for (let i = 0; i < NP; i++) pts.push([rec.pts[(k * NP + i) * 3], rec.pts[(k * NP + i) * 3 + 2]]);
+    nb++; if (polyMargin(pts, rec.com[k * 3], rec.com[k * 3 + 2]) > -0.03) between++;
+    if ((rec.gst[k] === 2 || rec.gst[k] === 3) && (rec.gst[k - 1] === 2 || rec.gst[k - 1] === 3)) rd.push(rec.rd[k]); // the gait's own steps (before them the dance stands as in wave 4)
+    for (let s = 0; s < 2; s++) {
+      if (!(yP(k, s) < TH || yP(k, 2 + s) < TH)) continue;
+      const g = (n) => { const o = (k * NB + BI[n]) * 3; return [rec.p[o], rec.p[o + 1], rec.p[o + 2]]; };
+      const H = g('thigh' + (s ? '_R' : '_L')), K = g('shin' + (s ? '_R' : '_L')), A = g('foot' + (s ? '_R' : '_L'));
+      const u = [K[0] - H[0], K[1] - H[1], K[2] - H[2]], v = [A[0] - K[0], A[1] - K[1], A[2] - K[2]];
+      kneeSt.push(Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (Math.hypot(...u) * Math.hypot(...v))))) * R2D);
+    }
+  }
+  // jerk p99 (local angular jerk, 1e3 deg/s^3) while moving, by region
+  const jerk = {};
+  for (const [r, bones] of Object.entries({ trunk: REGIONS.trunk, arms: [...REGIONS.armProx, ...REGIONS.armDist], legs: REGIONS.legs })) {
+    const a = [];
+    for (let s = 2; s < D.S - 1; s++) { if (!mv(idx[s])) continue; for (const n of bones) { const o = (s * NB + BI[n]) * 3; a.push(Math.hypot(D.jL[o], D.jL[o + 1], D.jL[o + 2])); } }
+    jerk[r] = r1(pct(a, 0.99) / 1000, 0);
+  }
+  // commands: arrival error for the last walkTo / comeBack, steps and time to stop after a steer release
+  const me = spec.track || 0, ev = (rec.goEv || []).filter(e => e.who === me || e.who === 'all'), tEnd = rec.t[idx[idx.length - 1]];
+  const lastGo = [...ev].reverse().find(e => (e.fn === 'walkTo' && e.r) || e.fn === 'comeBack');
+  const kEnd = idx[idx.length - 1], end = pel(kEnd);
+  const arrive = lastGo && lastGo.fn === 'walkTo' ? r1(Math.hypot(end[0] - lastGo.r.x, end[1] - lastGo.r.z), 3) : null;
+  const stops = [];
+  for (const e of ev) {
+    if (!((e.fn === 'steer' && e.arg == null) || (e.fn === 'walkTo' && e.arg == null))) continue;
+    let n = 0, t1 = null; const pd = [down(idx.find(k => rec.t[k] >= e.t) ?? kEnd, 0), down(idx.find(k => rec.t[k] >= e.t) ?? kEnd, 1)];
+    for (const k of idx) { if (rec.t[k] < e.t) continue; for (let s = 0; s < 2; s++) { const d = down(k, s); if (d && !pd[s]) n++; pd[s] = d; } if (!mv(k)) { t1 = rec.t[k]; break; } }
+    stops.push({ t: r1(e.t, 2), steps: n, sec: t1 == null ? null : r1(t1 - e.t, 2) });
+  }
+  const g = out.ground;
+  return {
+    movingS: r1(mvT, 1), slideP99Mm: r1(pct(slides, 0.99) * 1000, 1), slideMaxMm: r1(worst * 1000, 1), slideAt: worstAt, slideAllMaxMm: r1(Math.max(0, ...slidesAll) * 1000, 1), phases: slides.length,
+    cruiseSpeed: r1(pct(cruise, 0.5), 2), gaitSpeed: r1(pct(gsp, 0.5), 2), cadence: ct > 1 ? r1(cl / ct * 60, 0) : null, bobMm: pyC.length ? r1((pct(pyC, 0.98) - pct(pyC, 0.02)) * 1000, 0) : null, landings: land[0] + land[1],
+    flightFrac: r1(cf / (cn || 1), 3), flightFracMoving: r1(flight / (mvN || 1), 3), wallMarginMinMm: b ? r1(wallM * 1000, 0) : null, obstacleMarginMinMm: obs.length ? r1(obsM * 1000, 0) : null,
+    penetrationMm: r1(pen * 1000, 1), penetrationAt: penWhat, minPerformerDist: nP > 1 ? r1(minPerf, 3) : null, minPerformerAt: nP > 1 ? minPerfAt : null,
+    headingMaxRateDeg: r1(hRate, 0), pelvisYawMaxStepDeg: r1(yawStep, 2), comBetweenFeet: r1(between / (nb || 1), 3), reachDropP99Mm: r1(pct(rd, 0.99) * 1000, 1), reachDropMaxMm: r1(Math.max(0, ...rd) * 1000, 1),
+    kneeStanceP5: r1(pct(kneeSt, 0.05), 1), kneeStanceP50: r1(pct(kneeSt, 0.5), 1), jerkP99k: jerk, arriveErr: arrive, stops, floorPenMm: Math.min(g.penetrationByPointMm.heel, g.penetrationByPointMm.ball, g.penetrationByPointMm.toe),
+    endMoving: tr[kEnd * 6 + 4] > 0.5, endAt: [r1(end[0], 2), r1(end[1], 2)], endHeadingDeg: r1(tr[kEnd * 6 + 2] * R2D, 1), tEnd: r1(tEnd, 1),
+  };
+}
+
 export function computeMetrics(rec, spec) {
   const D = derive(rec);
   const sm = smoothness(rec, D, rec.events);
@@ -555,6 +679,7 @@ export function computeMetrics(rec, spec) {
   out.rhythm = rhythm(rec, D); out.limits = limitsSat(rec, D); if (rec.knuck) out.handHead = handHead(rec, D);
   if (rec.dtIn && spec.dtSeq) out.edge = edge(rec, D, sm);
   if (rec.impulses && rec.impulses.length) out.impulse = impulseTravel(rec, D);
+  if (rec.tr) out.travel = travelMetrics(rec, D, spec, out);
   if (rec.dbg && rec.dbg.names) out.schedule = rec.dbg.names; // engine debug only: body shape | arm postures every 0.5 s
   // plot payloads (stripped before JSON export by the runner)
   out._plot = { t: Array.from(D.ts), knee: [out.ground._plot.kneeL, out.ground._plot.kneeR], margins: out.ground._plot.margins,

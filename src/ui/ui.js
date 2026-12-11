@@ -251,7 +251,7 @@ export function createUI(opts = {}) {
   const chrome = el('div', { class: 'chrome' });
   host.append(chrome);
 
-  const teacher = createTeacher({ engine, scripts });
+  const teacher = createTeacher({ engine, scripts, app });
   const isTranscript = (s) => s?.kind === 'transcript';
   const builtIn = () => scripts.filter((s) => !isTranscript(s));
   let entered = false, hidden = false, openPanel = null, cardId = null;
@@ -617,6 +617,9 @@ export function createUI(opts = {}) {
     const act = w.action === 'release' ? 'release' : w.action === 'keep' ? 'keep' : 'set';
     return el('span', { class: `tr-chip is-${act}`, 'data-tip': act === 'set' ? 'Added' : act === 'release' ? 'Released' : 'Still active' }, act === 'release' ? el('span', { class: 'tr-chip-mark', 'aria-hidden': 'true', text: '\u2212' }) : null, v?.word || w.id);
   };
+  const TRAVEL_LABEL = { walk: 'Walk', strut: 'Strut', run: 'Run' };
+  const travelChip = (t) => el('span', { class: 'tr-chip is-set is-travel', 'data-tip': t.home ? 'The dancers walk back to their spots' : t.stop ? 'The dancers stop traveling' : 'The dancers travel through the room' },
+    t.home ? 'Come back' : t.stop ? 'Stop' : TRAVEL_LABEL[t.gait] || 'Walk');
   function readTranscript() {
     const text = trArea.value;
     store.set(TR_KEY, text);
@@ -631,7 +634,7 @@ export function createUI(opts = {}) {
     const rows = steps.map((st) => el('li', { class: 'tr-step' },
       el('span', { class: 'tr-t', text: fmtTime(st.t) }),
       el('span', { class: 'tr-body' }, el('span', { class: 'tr-say', text: st.say }),
-        st.words?.length ? el('span', { class: 'tr-chips' }, st.words.map(chipEl)) : null)));
+        st.words?.length || st.travel ? el('span', { class: 'tr-chips' }, ...(st.words || []).map(chipEl), st.travel ? travelChip(st.travel) : null) : null)));
     trPreview.replaceChildren(
       el('p', { class: 'tr-sum' }, bits.join(' \u00b7 '), el('span', { class: 'tr-timing', text: r.timed ? 'Timed from your timestamps' : 'Timing estimated' })),
       steps.length ? el('ol', { class: 'tr-steps' }, rows) : null,
@@ -1145,7 +1148,11 @@ export function createUI(opts = {}) {
         el('h3', { class: 'eyebrow ink sc-gap', text: 'On the dancer' }),
         el('div', { class: 'sc-cols sc-inner' },
           el('div', {}, sc([host.classList.contains('is-touch') ? 'Tap' : 'Click'], 'Start a movement at that part of the body')),
-          el('div', {}, sc(['Double-click'], 'Follow that part with the camera')))) : null));
+          el('div', {}, sc(['Double-click'], 'Follow that part with the camera'))),
+        el('h3', { class: 'eyebrow ink sc-gap', text: 'Travel' }),
+        el('div', { class: 'sc-cols sc-inner' },
+          el('div', {}, sc([host.classList.contains('is-touch') ? 'Tap the floor' : 'Click the floor'], 'Walk there'), sc(['W', 'A', 'S', 'D'], 'Steer, or use the arrow keys'), sc(['Shift'], 'Run while steering')),
+          el('div', {}, sc(['G'], 'Next gait: walk, strut, run'), sc(['X'], 'Wander on or off')))) : null));
   chrome.append(scrim, about, help, x?.photoSheet);
 
   // =================================================================================================
@@ -1330,6 +1337,8 @@ export function createUI(opts = {}) {
           case 'p': if (!x) return; x.takePhoto(); break;
           case 'b': if (!x) return; x.toggleReplay(); break;
           case 'n': if (!x) return; x.nextPlace(); break;
+          case 'g': if (!x) return; x.nextGait(); break;
+          case 'x': if (!x) return; x.toggleWander(); break;
           case 'l': if (!x?.replayActive()) return; x.replayLoop(); break;
           case 'f': if (openPanel === 'card' && byId.get(cardId)?.kind === 'accent') fireAccent(cardId); else return; break;
           default: return;

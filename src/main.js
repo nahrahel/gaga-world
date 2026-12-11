@@ -16,6 +16,7 @@ const FALLBACK_PLACES = [{ id: 'studio', name: 'Daylight studio', blurb: 'Tall w
 const DIAL_DEFAULT = { size: 1, tempo: 1, level: 0 };
 const DIAL_RANGE = { size: [0.5, 1.6], tempo: [0.6, 1.6], level: [-1, 1] };
 const MAX_ENSEMBLE = 5;
+const GAITS = ['walk', 'strut', 'run'];
 const RESUME_KEY = 'gaga-world:resume'; // sessionStorage: the setup carried across a reload after a GPU reset
 const RESETS_KEY = 'gaga-world:resets'; // sessionStorage: times of recent GPU resets, so reloads cannot loop
 const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
@@ -108,8 +109,14 @@ async function boot() {
     ensemble.forEach((m, i) => { const s = ensembleSpot(i); m.fig.object3d.position.copy(s.pos); m.fig.object3d.rotation.y = s.facing; });
   }
   let placeDefaultLight = studio.light;
+  // the room for walking: walls, furniture, and every dancer back on its own spot
+  function applyTravelWorld() {
+    engine.setWorld?.({ bounds: studio.bounds, obstacles: studio.obstacles || [] });
+    for (const id of [soloId, partId, ...ensemble.map((m) => m.id)]) engine.resetTravel?.(id);
+  }
   function applyPlace() {
     placeFigures();
+    applyTravelWorld();
     cameras.setStudio?.(studio);
     if (studio.grade) post.setGrade?.(studio.grade);
     const mat = studio.figureMaterial || 'charcoal';
@@ -139,7 +146,10 @@ async function boot() {
     applyPlace();
     // compile the new room's shaders now, so the first frames after the veil lifts do not stall
     try { await renderer.compileAsync?.(scene, camera); } catch { /* compiles lazily instead */ }
+    hideMarker(true);
+    if (app.wander) for (const tid of travelers()) engine.setWander?.(tid, true);
     emit('place', { id: studio.location || id, tone: studio.tone || 'light' });
+    emitTravel();
   }
 
   async function resizeEnsemble(n) {
@@ -151,7 +161,12 @@ async function boot() {
       const s = ensembleSpot(i);
       fig.object3d.position.copy(s.pos); fig.object3d.rotation.y = s.facing;
       scene.add(fig.object3d);
-      ensemble.push({ fig, id: engine.addPerformer(fig, { seed: 31 + i * 17, role: 'ensemble', variation: 0.7 }) });
+      const id = engine.addPerformer(fig, { seed: 31 + i * 17, role: 'ensemble', variation: 0.7 });
+      ensemble.push({ fig, id });
+      engine.setWorld?.({ bounds: studio.bounds, obstacles: studio.obstacles || [] });
+      engine.resetTravel?.(id);
+      engine.setGait?.(id, app.gait);
+      if (app.wander) engine.setWander?.(id, true);
     }
     recList = [soloist, ...ensemble.map((m) => m.fig)];
     emit('ensemble', ensemble.length);
@@ -166,6 +181,83 @@ async function boot() {
   let dials = { ...DIAL_DEFAULT };
   let placeChain = Promise.resolve(), ensembleChain = Promise.resolve();
   let captureWaiters = [];
+
+  // ---- travel helpers: who travels, the floor marker, keyboard steering state
+  const travelers = () => [soloId, ...ensemble.map((m) => m.id)];
+  let travelSig = '';
+  function emitTravel() {
+    const t = engine.getTravel?.(soloId);
+    const d = { gait: app.gait, wander: app.wander, moving: !!t?.moving, mode: t?.mode || 'idle' };
+    travelSig = `${d.gait}|${d.wander}|${d.moving}|${d.mode}`;
+    emit('travel', d);
+  }
+  const marker = (() => {
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.15, 0.19, 48), new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
+    m.rotation.x = -Math.PI / 2; m.position.y = 0.012; m.renderOrder = 3; m.visible = false; m.name = 'walk-marker'; m.userData.noAO = true;
+    scene.add(m);
+    return { m, want: 0, age: 0 };
+  })();
+  function showMarker(t) {
+    marker.m.position.set(t.x, 0.012, t.z); marker.m.visible = true; marker.want = 1; marker.age = 0;
+    marker.m.material.color.set(studio.tone === 'dark' ? 0xf4efe6 : 0x1c1b19);
+  }
+  function hideMarker(now = false) { marker.want = 0; if (now) { marker.m.material.opacity = 0; marker.m.visible = false; } }
+  function markerTick(dt) {
+    if (!marker.m.visible) return;
+    marker.age += dt;
+    const t = engine.getTravel?.(soloId);
+    if (marker.want && (!t || t.mode !== 'goto') && marker.age > 0.4) marker.want = 0; // arrived or cancelled
+    const o = marker.m.material.opacity, k = 1 - Math.exp(-dt / (marker.want ? 0.12 : 0.35));
+    marker.m.material.opacity = o + (marker.want * 0.85 - o) * k;
+    const pulse = 1 + 0.18 * Math.exp(-marker.age * 3) * Math.sin(marker.age * 14);
+    marker.m.scale.setScalar(pulse);
+    if (!marker.want && marker.m.material.opacity < 0.01) marker.m.visible = false;
+  }
+  // W A S D or arrows steer relative to the camera as it was when the keys changed (a cut never turns the dancer)
+  const STEER_KEYS = { KeyW: 'f', ArrowUp: 'f', KeyS: 'b', ArrowDown: 'b', KeyA: 'l', ArrowLeft: 'l', KeyD: 'r', ArrowRight: 'r' };
+  const steerKeys = new Set(), steerBasis = { fx: 0, fz: 1, dirty: true };
+  let steering = false, runHeld = false;
+  const steerMode = () => (cameras.mode === 'orbit' || cameras.mode === 'director') && !rep.active && !lost;
+  const typing = (el) => el && (el.isContentEditable || /^(input|textarea|select)$/i.test(el.tagName));
+  function stopSteer() {
+    steerKeys.clear();
+    if (steering) { steering = false; engine.steer?.(soloId, null); }
+    if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); }
+  }
+  function steerTick() {
+    if (!steerKeys.size || !steerMode()) { if (steering || runHeld) stopSteer(); return; }
+    if (steerBasis.dirty) {
+      camera.getWorldDirection(tmpSteer);
+      const n = Math.hypot(tmpSteer.x, tmpSteer.z) || 1;
+      steerBasis.fx = tmpSteer.x / n; steerBasis.fz = tmpSteer.z / n; steerBasis.dirty = false;
+    }
+    const f = (steerKeys.has('f') ? 1 : 0) - (steerKeys.has('b') ? 1 : 0), r = (steerKeys.has('r') ? 1 : 0) - (steerKeys.has('l') ? 1 : 0);
+    const { fx, fz } = steerBasis, dx = fx * f - fz * r, dz = fz * f + fx * r, m = Math.hypot(dx, dz);
+    if (m < 1e-6) { if (steering) { steering = false; engine.steer?.(soloId, null); } return; }
+    const first = !steering;
+    steering = true;
+    app.steer({ x: dx / m, z: dz / m });
+    if (first) emitTravel();
+  }
+  const tmpSteer = new THREE.Vector3();
+  window.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || !steerMode()) return;
+    if (e.key === 'Shift') {
+      if (!runHeld && steering) { runHeld = true; engine.setGait?.(soloId, 'run'); }
+      return;
+    }
+    const k = STEER_KEYS[e.code];
+    if (!k) return;
+    if (e.code.startsWith('Arrow')) e.preventDefault();
+    if (!steerKeys.has(k)) { steerKeys.add(k); steerBasis.dirty = true; }
+    if (e.shiftKey && !runHeld) { runHeld = true; engine.setGait?.(soloId, 'run'); }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.key === 'Shift') { if (runHeld) { runHeld = false; engine.setGait?.(soloId, app.gait); } return; }
+    const k = STEER_KEYS[e.code];
+    if (k && steerKeys.delete(k)) steerBasis.dirty = true;
+  });
+  window.addEventListener('blur', () => stopSteer());
 
   // Training controls. Speed and pause apply to dancer time only (engine, flesh, trails), never to camera or UI.
   let mapForced = false, stepBudget = 0;
@@ -209,6 +301,44 @@ async function boot() {
     get ensemble() { return ensemble.length; },
     setEnsemble(n) { ensembleChain = ensembleChain.catch(() => {}).then(() => resizeEnsemble(n)); return ensembleChain; },
     get figures() { return allFigures(); },
+
+    // travel: the soloist (and the class) walk, strut or run through the room while the words keep playing
+    gait: 'walk', wander: false,
+    setGait(g) {
+      if (!GAITS.includes(g)) return;
+      this.gait = g;
+      engine.setGait?.('all', g);
+      if (runHeld) engine.setGait?.(soloId, 'run');
+      emitTravel();
+    },
+    setWander(on) {
+      this.wander = !!on;
+      if (this.wander) { stopSteer(); hideMarker(); }
+      for (const id of travelers()) engine.setWander?.(id, this.wander);
+      emitTravel();
+    },
+    walkTo(p) {
+      if (!p || !Number.isFinite(+p.x) || !Number.isFinite(+p.z) || !engine.walkTo || rep.active) return null;
+      stopSteer();
+      const t = engine.walkTo(soloId, { x: +p.x, z: +p.z });
+      if (t) showMarker(t); else hideMarker(); // with wander on, the dancer resumes wandering after arriving
+      emitTravel();
+      return t ? { x: t.x, z: t.z } : null;
+    },
+    steer(v) { // a world direction, or null to stop (the keyboard uses this too)
+      if (!engine.steer) return;
+      if (!v) { engine.steer(soloId, null); return; }
+      if (this.wander) this.setWander(false); // steering takes over from wandering, for the class too
+      hideMarker();
+      engine.steer(soloId, { x: +v.x || 0, z: +v.z || 0 });
+    },
+    comeBack() {
+      stopSteer(); this.wander = false; hideMarker();
+      for (const id of travelers()) engine.setWander?.(id, false);
+      engine.comeBack?.('all');
+      emitTravel();
+    },
+    travel() { const t = engine.getTravel?.(soloId); return t ? { ...t, target: t.target ? { ...t.target } : null } : null; },
 
     // multiple exposure
     setEchoes(on) {
@@ -273,6 +403,8 @@ async function boot() {
       if (dials.size !== 1 || dials.tempo !== 1 || dials.level !== 0) p.push('dials=' + [dials.size, dials.tempo, dials.level].map((v) => +v.toFixed(2)).join(','));
       if (ensemble.length) p.push('dancers=' + (ensemble.length + 1));
       if (app.echoes) p.push('echoes=1');
+      if (app.gait !== 'walk') p.push('gait=' + app.gait);
+      if (app.wander) p.push('wander=1');
       if (Number.isFinite(studio.light) && Math.abs(studio.light - placeDefaultLight) > 0.01) p.push('light=' + +studio.light.toFixed(2));
       return u.toString().replace(/\?$/, '') + (p.length ? '?' + p.join('&') : '');
     },
@@ -304,6 +436,7 @@ async function boot() {
     let best = null;
     for (const c of cands) {
       if (!c.fig.object3d.visible) continue;
+      followBounds(c.fig);
       const hit = ray.intersectObject(c.fig.mesh, false)[0];
       if (hit && (!best || hit.distance < best.hit.distance)) best = { ...c, hit };
     }
@@ -316,13 +449,38 @@ async function boot() {
     }
     return bone ? { ...best, bone } : null;
   }
+  // A skinned mesh tests its bounding sphere before its triangles, and that sphere was measured once at home.
+  // Once the body travels it has to move with the pelvis, or clicks on a dancer across the room miss.
+  function followBounds(fig) {
+    const m = fig.mesh;
+    if (!m?.isSkinnedMesh) return;
+    if (!m.boundingSphere) m.computeBoundingSphere();
+    m.boundingBox = null;
+    const pel = fig.byName?.pelvis;
+    if (!pel) return;
+    pel.getWorldPosition(tmp); m.worldToLocal(tmp);
+    m.boundingSphere.center.copy(tmp); m.boundingSphere.radius = Math.max(m.boundingSphere.radius, 1.6);
+  }
+  const floorPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), floorHit = new THREE.Vector3();
+  function floorPoint(e) {
+    ray.setFromCamera(toNdc(e), camera);
+    if (!ray.ray.intersectPlane(floorPlane, floorHit)) return null;
+    const B = studio.bounds;
+    if (B && (floorHit.x < B.minX - 1 || floorHit.x > B.maxX + 1 || floorHit.z < B.minZ - 1 || floorHit.z > B.maxZ + 1)) return null;
+    return floorHit;
+  }
   renderer.domElement.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, button: e.button }; });
   renderer.domElement.addEventListener('pointerup', (e) => {
     const d = down; down = null;
     if (!d || d.button !== 0 || Math.hypot(e.clientX - d.x, e.clientY - d.y) > 6) return;
     if (cameras.mode === 'join' || rep.active || !engine.impulse) return;
     const p = pick(e);
-    if (!p) return;
+    if (!p) { // the floor: walk there
+      if (document.pointerLockElement) return;
+      const f = floorPoint(e);
+      if (f) app.walkTo(f);
+      return;
+    }
     if (engine.impulse(p.id, p.bone, 1)) emit('impulse', { bone: p.bone, soloist: p.id === soloId });
   });
   renderer.domElement.addEventListener('dblclick', (e) => {
@@ -352,7 +510,7 @@ async function boot() {
 
   // The setup, for share links and for coming back after a GPU reset.
   const currentState = () => ({
-    place: app.location, light: studio.light, dials: { ...dials }, dancers: ensemble.length + 1, echoes: app.echoes,
+    place: app.location, light: studio.light, dials: { ...dials }, dancers: ensemble.length + 1, echoes: app.echoes, gait: app.gait, wander: app.wander,
     words: engine.getLayers().filter((l) => l.target > 0).map((l) => [l.id, +(+l.target).toFixed(2)]),
   });
   let lost = false;
@@ -421,6 +579,7 @@ async function boot() {
       if (cameras.mode === 'join' && lastThreadMove > 0 && now - lastThreadMove > 2500) {
         engine.setThread?.(partId, { target: null }); lastThreadMove = -1e9;
       }
+      steerTick();
       guard('engine', () => engine.update(ddt, danceTime));
       const showMap = !!ui.settings.sensationMap || mapForced;
       soloist.setGlow(showMap ? engine.getGlowPoints(soloId) : NO_GLOW);
@@ -435,6 +594,8 @@ async function boot() {
     guard('trails', () => trails.update(ddt));
     if (echoes) guard('echoes', () => echoes.update(ddt));
     guard('studio', () => studio.update(dt, now / 1000));
+    markerTick(dt);
+    { const t = engine.getTravel?.(soloId); if (t && `${app.gait}|${app.wander}|${!!t.moving}|${t.mode}` !== travelSig) emitTravel(); }
     const activity = engine.getActivity(soloId);
     guard('cameras', () => cameras.update(dt, { activity, soloist, participant: participant.object3d.visible ? participant : null }));
     guard('render', () => post.render(dt));
@@ -448,7 +609,7 @@ async function boot() {
   }
   requestAnimationFrame(frame);
 
-  // A shared link (?place=&words=&dials=&dancers=&echoes=&light=) or the setup saved before a GPU reset.
+  // A shared link (?place=&words=&dials=&dancers=&echoes=&light=&gait=&wander=) or the setup saved before a GPU reset.
   function readStartState() {
     const st = {};
     try { const r = sessionStorage.getItem(RESUME_KEY); if (r) { sessionStorage.removeItem(RESUME_KEY); Object.assign(st, JSON.parse(r)); return st; } } catch { /* ignore */ }
@@ -461,6 +622,8 @@ async function boot() {
       if (q.has('dancers')) st.dancers = num(q.get('dancers'));
       if (q.has('echoes')) st.echoes = q.get('echoes') === '1';
       if (q.has('light')) st.light = num(q.get('light'));
+      if (q.has('gait')) st.gait = q.get('gait');
+      if (q.has('wander')) st.wander = q.get('wander') === '1';
     } catch { /* ignore */ }
     return st;
   }
@@ -473,6 +636,8 @@ async function boot() {
       if (words.length) { engine.releaseAll(); for (const [id, v] of words) engine.setLayer(id, clamp(v, 0.1, 1)); }
       if (Number.isFinite(st.dancers) && st.dancers > 1) await app.setEnsemble(st.dancers - 1);
       if (st.echoes) app.setEchoes(true);
+      if (GAITS.includes(st.gait)) app.setGait(st.gait);
+      if (st.wander) app.setWander(true);
     } catch (err) { console.error(err); notice('Part of that link could not be applied.'); }
   }
   applyStartState(readStartState());

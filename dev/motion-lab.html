@@ -24,7 +24,10 @@
 // spec = { name, seed=7, warmup=8, duration=30, layers: {id: v}, events: [{ t, set: {id: v} } | { t, accent: id } | { t, releaseAll: true }],
 //          dtSeq: 'edge' (variable dt sequence) | undefined, ablate: [qualityId] (that quality's generator switched off),
 //          dials: { size, tempo, level } (set before the performers are added), events also { t, dials } | { t, impulse: { bone, strength, who } },
-//          ensemble: n (n class members added behind the soloist), track: index of the performer recorded (0 = soloist) }
+//          ensemble: n (n class members added behind the soloist), track: index of the performer recorded (0 = soloist),
+//          wave 5: world: { bounds, obstacles } (engine.setWorld), home: { x, z, h } (soloist placement), ensPos: [[x, z]...],
+//          events also { t, go: { fn: 'walkTo'|'steer'|'setGait'|'setWander'|'comeBack'|'resetTravel'|'setSeed', who: index|'all', arg } },
+//          bigDtAt: t (one frame with dt 0.5 at that time, clamped by the engine), travel recording when world is set }
 import * as THREE from 'three';
 import { createEngine } from '../src/motion/engine.js';
 import { buildSkeleton, BONES, BONE_BY_NAME, BONE_INDEX, LANDMARKS } from '../src/skeleton.js';
@@ -88,12 +91,18 @@ function runScenario(spec) {
       const eng = createEngine(THREE, { vocab: VOCAB });
       if (spec.dials && eng.setDials) eng.setDials(spec.dials);
       const fig0 = makeRig();
+      if (spec.home) { fig0.object3d.position.set(spec.home.x || 0, 0, spec.home.z || 0); fig0.object3d.rotation.y = spec.home.h || 0; fig0.object3d.updateMatrixWorld(true); }
       const id0 = eng.addPerformer(fig0, { seed: spec.seed, role: 'soloist', variation: 0.5 });
       const figs = [fig0], ids = [id0];
       for (let i = 0; i < (spec.ensemble || 0); i++) {
-        const f2 = makeRig(), [x, z] = ENS_POS[i % ENS_POS.length]; f2.object3d.position.set(x, 0, z); f2.object3d.updateMatrixWorld(true);
+        const f2 = makeRig(), [x, z] = (spec.ensPos || ENS_POS)[i % (spec.ensPos || ENS_POS).length]; f2.object3d.position.set(x, 0, z); f2.object3d.updateMatrixWorld(true);
         ids.push(eng.addPerformer(f2, { seed: spec.seed + 101 * (i + 1), role: 'ensemble', variation: 0.5 })); figs.push(f2);
       }
+      if (spec.participant) { // the Join figure: a body that does not travel and counts as an obstacle while visible
+        const f3 = makeRig(); f3.object3d.position.set(spec.participant.x, 0, spec.participant.z); f3.object3d.visible = spec.participant.visible !== false; f3.object3d.updateMatrixWorld(true);
+        ids.push(eng.addPerformer(f3, { seed: 19, role: 'participant', variation: 0.75 })); figs.push(f3);
+      }
+      if (spec.world && eng.setWorld) eng.setWorld(spec.world);
       return { eng, figs, ids };
     };
     const { eng, figs, ids } = world();
@@ -111,6 +120,10 @@ function runScenario(spec) {
       axes: TI.map(i => BONES[i].axes), limits: TI.map(i => BONES[i].limits), nan: 0, events: [], segments: seg || null,
       knuck: ['hand_L', 'hand_R'].map(n => { const b = BONE_BY_NAME[n], l = b.length + 0.05; return [b.dir[0] * l, b.dir[1] * l, b.dir[2] * l]; }), headPt: [0, 0.085, 0.03], // knuckle point and head point of rig.js (hand bone local, head bone local)
       dbg: eng.debug ? { switches: [], names: [], lat: Array.from({ length: 10 }, () => []) } : null, impulses: [], origin: [fig.object3d.position.x, fig.object3d.position.z] };
+    // wave 5: travel state of the recorded performer, every performer's pelvis (world), reach drop and gait state
+    const trOn = !!(spec.world && eng.getTravel), nP = figs.length;
+    if (trOn) Object.assign(rec, { tr: new Float64Array(cap * 6), pel: new Float64Array(cap * nP * 2), rd: new Float64Array(cap), gst: new Int8Array(cap), nP, world: spec.world, goEv: [], roles: ids.map((_, i) => i === 0 ? 'soloist' : 'ensemble') });
+    const MODES = { idle: 0, goto: 1, steer: 2, wander: 3 };
     let simT = 0, ei = 0, lastShape = null, lastArms = null, hash = 0, upd = 0;
     for (let f = 0; f < nFrames; f++) {
       while (ei < evs.length && evs[ei].t <= simT + 1e-9) {
@@ -121,13 +134,18 @@ function runScenario(spec) {
           if (e.releaseAll) E.releaseAll();
           if (e.dials) E.setDials(e.dials);
         }
+        if (e.go) {
+          const g = e.go, who = g.who === 'all' ? 'all' : ids[g.who || 0];
+          const r = g.fn === 'setSeed' ? eng.setSeed(who, g.arg) : eng[g.fn](who, g.arg);
+          if (rec.goEv) rec.goEv.push({ t: simT, fn: g.fn, who: g.who ?? 0, arg: g.arg ?? null, r: r && typeof r === 'object' ? { x: r.x, z: r.z } : (r ?? null) });
+        }
         let ok = null;
         if (e.impulse) { ok = eng.impulse(e.impulse.who != null ? e.impulse.who : id, e.impulse.bone, e.impulse.strength ?? 1); if (simT >= t0 - 1e-9) rec.impulses.push({ t: simT, bone: e.impulse.bone, ok }); }
-        const label = e.label || (e.accent ? '!' + e.accent : e.releaseAll ? 'releaseAll' : e.dials ? 'dials ' + Object.entries(e.dials).map(([k, v]) => `${k}:${v}`).join(',')
+        const label = e.label || (e.go ? `go ${e.go.fn}${e.go.who != null && e.go.who !== 0 ? ' ' + e.go.who : ''}` : e.accent ? '!' + e.accent : e.releaseAll ? 'releaseAll' : e.dials ? 'dials ' + Object.entries(e.dials).map(([k, v]) => `${k}:${v}`).join(',')
           : e.impulse ? `impulse ${e.impulse.bone}${ok === false ? ' (refused)' : ''}` : Object.entries(e.set).map(([k, v]) => `${k}:${v}`).join(','));
         if (!(e.impulse && e.quiet)) rec.events.push({ t: simT, label });
       }
-      const dtIn = seq ? seq[f] : 1 / 60, dt = Math.min(Math.max(dtIn, 0), 1 / 20);
+      const dtIn = seq ? seq[f] : (spec.bigDtAt != null && Math.abs(simT - spec.bigDtAt) < 0.5 / 60 ? 0.5 : 1 / 60), dt = Math.min(Math.max(dtIn, 0), 1 / 20);
       const tu = performance.now(); eng.update(dtIn, simT); upd += performance.now() - tu; if (twin) twin.eng.update(dtIn, simT); simT += dt;
       if (simT < t0 - 1e-9) continue;
       const k = rec.N++; rec.t[k] = simT; rec.dtIn[k] = dtIn;
@@ -148,6 +166,14 @@ function runScenario(spec) {
         cx += _v.x * m; cy += _v.y * m; cz += _v.z * m;
       }
       rec.com.set([cx, cy, cz], k * 3);
+      if (trOn) {
+        const g = eng.getTravel(id);
+        rec.tr.set([g.x, g.z, g.heading, g.speed, g.moving ? 1 : 0, MODES[g.mode] ?? -1], k * 6);
+        hash = (hash + g.x * 17 + g.z * 19 + g.heading * 23) % 1e6;
+        for (let i = 0; i < nP; i++) { const pf = figs[i]; if (i !== (spec.track || 0)) pf.object3d.updateMatrixWorld(true); _v.set(0, 0, 0); pf.byName.pelvis.localToWorld(_v); rec.pel[(k * nP + i) * 2] = _v.x; rec.pel[(k * nP + i) * 2 + 1] = _v.z; }
+        const d = eng.debug(id); rec.rd[k] = d ? d.reachDrop || 0 : 0; rec.gst[k] = d && d.gait ? d.gait.state : -1;
+        if (spec.dbgGait && simT >= spec.dbgGait[0] && simT <= spec.dbgGait[1] && d && d.gait) (rec.gd ||= []).push(simT.toFixed(3) + ' ' + JSON.stringify({ g: d.gait, f: d.feet, C: [d.C[30], d.C[31], d.C[32]], col: d.collide }, (k2, v) => typeof v === 'number' ? +v.toFixed(3) : v));
+      }
       if (rec.dbg) {
         const d = eng.debug(id);
         if (d) {

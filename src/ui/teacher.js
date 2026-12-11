@@ -5,7 +5,7 @@
 
 const safe = (fn) => { try { return fn(); } catch (err) { console.error('[teacher]', err); return undefined; } };
 
-export function createTeacher({ engine, scripts = [] } = {}) {
+export function createTeacher({ engine, scripts = [], app = null } = {}) {
   const subs = new Map();
   const emit = (evt, payload) => subs.get(evt)?.forEach((cb) => safe(() => cb(payload)));
 
@@ -34,6 +34,13 @@ export function createTeacher({ engine, scripts = [] } = {}) {
     if (!step) return;
     for (const id of step.release || []) safe(() => engine?.setLayer(id, 0));
     for (const [id, v] of Object.entries(step.set || {})) safe(() => engine?.setLayer(id, v));
+    // travel cues: "start walking in the space" sends the room wandering; "find your spot" stops it
+    const tr = step.travel;
+    if (tr && app) safe(() => {
+      if (tr.home) app.comeBack?.();
+      else if (tr.stop) app.setWander?.(false);
+      else if (tr.gait) { app.setGait?.(tr.gait); app.setWander?.(true); }
+    });
     emit('cue', { text: step.say || '', index: i, total: steps.length, step, script, time });
   }
 

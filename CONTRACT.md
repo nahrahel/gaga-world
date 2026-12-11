@@ -178,3 +178,36 @@ app.shareUrl() -> string         // ?place=&words=id:level,...&dials=size,tempo,
 app.on('impulse', cb)            // { bone } after a click starts a movement
 Pointer: click (or tap) on the soloist = engine.impulse at the nearest bone; double-click = cameras.focus (the old click behavior).
 ```
+
+## Wave 5 (2026-12-09): travel through the room (walk, strut, run) with words layered on top
+
+Ownership: motion builder owns src/motion/* and dev/lab/*, dev/motion-lab.*; UI builder owns src/ui/* and src/styles.css; integrator owns src/main.js, src/studio/cameras.js follow, dev/selftest.mjs, CONTRACT.md.
+
+### Motion (engine additions, world space, metres; heading in radians with the three.js convention, 0 faces +Z, same as object3d.rotation.y)
+
+- `engine.setWorld({ bounds:{minX,maxX,minZ,maxZ}, obstacles:[{minX,maxX,minZ,maxZ}] })`: the room from the studio, called by main on every place change.
+- Each performer's home frame is its `figure.object3d` world placement. main may move object3d (place change, class resize) and then calls `engine.resetTravel(id)`, which snaps the performer back to its home spot and facing.
+- `engine.setGait(id | 'all', 'walk' | 'strut' | 'run')`: the style used while traveling. Default 'walk'.
+- `engine.walkTo(id, {x,z} | null)`: world target. Returns the target actually used (clamped out of walls and obstacles) or null. null cancels. Arrival within 0.25 m; the last step closes the feet into the dance stance and the words carry on at the new spot.
+- `engine.steer(id, {x,z} | null)`: world direction; its length (0..1) is the fraction of the gait's speed. Cancels walkTo and wander for that performer. null releases: slow down and stop within 2 steps.
+- `engine.setWander(id | 'all', bool)`: the performer picks its own destinations around the room and dances in place 1.5 to 5 s between legs. Deterministic per seed.
+- `engine.comeBack(id | 'all')`: walkTo the home spot, then turn to the home facing.
+- `engine.getTravel(id)` -> `{ x, z, heading, speed, moving, gait, mode: 'idle'|'goto'|'steer'|'wander', target }` (may reuse one object).
+- Gait owns foot placement, leg swing, pelvis translation and heading. Words keep the trunk, arms, head and flesh. Arm swing and trunk counter-rotation ride on top, scaled down when the word is using the arms. Words shape the gait (thick and weight heavier, float and soft lighter, groove bounces, shake rides on top, hotfloor quick and light). Foot words yield while moving and come back when the body stops.
+- Planted feet do not slide. The root bone may move (replay records every bone); figure.object3d is never moved by the engine.
+- Walls are kept at 0.45 m, obstacles padded 0.35 m, performers keep 0.7 m between pelvis centres, the Join figure counts as an obstacle.
+- No travel command means no change: every older lab scenario stays bit-identical. Same seed plus the same command timeline gives the same motion. Reseed keeps position and heading.
+
+### App API (integrator)
+
+- `app.gait`, `app.setGait(name)` (soloist and class), `app.wander`, `app.setWander(bool)`, `app.walkTo({x,z})`, `app.comeBack()`, `app.travel()` (soloist travel state), event `'travel'` `{ gait, wander, moving, mode }`.
+- main.js: a click or tap on the floor (not on a body) sends the soloist there and drops a floor marker; W A S D and arrow keys steer relative to the camera in orbit and director views (not in walk or join, not while typing); Shift held runs. Share link carries `gait=` and `wander=1`.
+- UI: a Travel group with Walk, Strut and Run chips, a Wander toggle, a Come back button and a one-line hint; keys G (next gait) and X (wander); help panel lists the steering keys.
+
+### Wave 5 as built
+- `walkTo` returns the clamped spot (0.59 m from walls, 0.49 m from boxes) and keeps wander on: a wandering dancer resumes after arriving. The app leaves `app.wander` as it was.
+- `steer` and `comeBack` turn wander off; the app turns it off for the class too when steering starts.
+- `getTravel` reports the root position and an unwrapped heading; `moving` is true while preparing the first step; `speed` is 0 until stepping.
+- `'all'` skips the participant, who counts as an obstacle only while visible. `resetTravel('all')` works; `setGait` returns a bool.
+- A blocked `walkTo` stops by the body in the way and gives up after 3 retries.
+- Starting takes about 0.3 s to settle, then the first toe off about 0.5 s later; turning around first is a pivot of about 1.5 s.

@@ -10,6 +10,7 @@ const require = createRequire('/Users/nahrahellouis/context/playwright-parallel-
 const { chromium } = require('playwright');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arg = (k, d) => { const i = process.argv.indexOf('--' + k); return i < 0 ? d : (process.argv[i + 1] && !process.argv[i + 1].startsWith('--') ? process.argv[i + 1] : true); };
+const MATCH = arg('match', null); // run only the scenarios whose name contains this text
 const OUT = arg('out', 'baseline'), CMP = arg('compare', null), ONLY = arg('only', null), PNG = !process.argv.includes('--no-png'), PFX = arg('prefix', 'lab');
 const URL_ = arg('url', 'http://127.0.0.1:5181/dev/motion-lab.html');
 
@@ -68,6 +69,52 @@ S.push({ name: 'impulse hand_L (repeat)', layers: {}, events: imp('hand_L', [11,
 S.push({ name: 'ensemble6 member (repeat)', layers: { float: 0.6, snake: 0.5 }, ensemble: 5, track: 3, repeatOf: 'ensemble6 member' });
 S.push({ name: 'dial sweep (repeat)', layers: DL, duration: 40, events: S.find(x => x.name === 'dial sweep').events, repeatOf: 'dial sweep' });
 
+// ---- wave 5: travel through the room (appended: the scenarios above run exactly as before)
+const LONG = { bounds: { minX: -4, maxX: 4, minZ: -9, maxZ: 9 }, obstacles: [] };
+const SQ = { bounds: { minX: -5, maxX: 5, minZ: -5, maxZ: 5 }, obstacles: [] };
+const ROOM2 = { bounds: { minX: -5, maxX: 5, minZ: -4, maxZ: 4 }, obstacles: [{ minX: -2.2, maxX: -1.2, minZ: -0.6, maxZ: 0.6 }, { minX: 1.5, maxX: 2.5, minZ: 1.0, maxZ: 2.2 }] };
+const go = (t, fn, arg, who) => ({ t, go: { fn, arg, ...(who != null ? { who } : {}) } });
+const straight = (gaitName, extra = {}) => ({ world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 22, w5: 'gait', gait: gaitName,
+  events: [go(4.5, 'setGait', gaitName), go(5, 'walkTo', { x: 0, z: 7.5 })], ...extra });
+// a square walked without stopping (the next corner is given before the last one is reached), then home and a rest
+const SQUARE = [go(7, 'walkTo', { x: 2.5, z: 2.5 }), go(10.5, 'walkTo', { x: -2.5, z: 2.5 }), go(15, 'walkTo', { x: -2.5, z: -2.5 }), go(19.5, 'walkTo', { x: 2.5, z: -2.5 }), go(24, 'walkTo', { x: 0, z: 0 })];
+const square = (extra = {}) => ({ world: SQ, home: { x: 0, z: 0, h: 0 }, warmup: 6, duration: 26, w5: 'square', ...extra, events: [...SQUARE, ...(extra.events || [])] });
+S.push({ name: 'w5 world only', world: SQ, layers: {}, w5: 'still', sameAs: 'idle' });
+for (const g of ['walk', 'strut', 'run']) S.push({ name: `w5 ${g} straight`, ...straight(g) });
+S.push({ name: 'w5 run+thick', ...straight('run'), layers: { thick: 0.7 } });
+S.push({ name: 'w5 strut+float', ...straight('strut'), layers: { float: 0.7 } });
+S.push({ name: 'w5 walk+groove', ...straight('walk'), layers: { groove: 0.7 } });
+{ // figure 8: two loops, a target every 1.9 s
+  const pts = [[1.5, 1.5], [0, 3], [-1.5, 1.5], [0, 0], [1.5, -1.5], [0, -3], [-1.5, -1.5], [0, 0], [1.5, 1.5], [0, 3], [-1.5, 1.5], [0, 0]];
+  const ev = pts.map(([x, z], i) => go(5 + 1.9 * i, 'walkTo', { x, z }));
+  S.push({ name: 'w5 figure 8', world: SQ, home: { x: 0, z: 0, h: 0 }, warmup: 4, duration: 30, w5: 'path', events: ev });
+  S.push({ name: 'w5 figure 8 (repeat)', world: SQ, home: { x: 0, z: 0, h: 0 }, warmup: 4, duration: 30, events: ev, repeatOf: 'w5 figure 8' });
+}
+S.push({ name: 'w5 steer reversal', world: LONG, home: { x: 0, z: -3, h: 0 }, warmup: 4, duration: 18, w5: 'steer',
+  events: [go(5, 'steer', { x: 0, z: 1 }), go(9, 'steer', { x: 0, z: -1 }), go(13, 'steer', { x: 1, z: 0 }), go(16, 'steer', { x: 0, z: 1 }), go(19, 'steer', null)] });
+S.push({ name: 'w5 stop and start', world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 18, w5: 'steer',
+  events: [go(5, 'steer', { x: 0, z: 1 }), go(8, 'steer', null), go(9, 'steer', { x: 0, z: 1 }), go(11.5, 'steer', null), go(14, 'steer', { x: 0, z: 0.5 }), go(17, 'steer', null)] });
+S.push({ name: 'w5 run stop', world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 12, w5: 'steer',
+  events: [go(4.5, 'setGait', 'run'), go(5, 'steer', { x: 0, z: 1 }), go(9, 'steer', null)] });
+S.push({ name: 'w5 wander 60 s', world: ROOM2, home: { x: 0, z: -2.5, h: 0 }, warmup: 4, duration: 60, w5: 'wander', layers: { float: 0.4 }, events: [go(5, 'setWander', true)] });
+S.push({ name: 'w5 class wander', world: { bounds: { minX: -6, maxX: 6, minZ: -6, maxZ: 5 }, obstacles: [] }, ensemble: 5, warmup: 4, duration: 40, w5: 'wander', layers: { float: 0.5 }, events: [go(5, 'setWander', true, 'all')] });
+S.push({ name: 'w5 class wander (repeat)', world: { bounds: { minX: -6, maxX: 6, minZ: -6, maxZ: 5 }, obstacles: [] }, ensemble: 5, warmup: 4, duration: 40, layers: { float: 0.5 }, events: [go(5, 'setWander', true, 'all')], repeatOf: 'w5 class wander' });
+S.push({ name: 'w5 head on', world: SQ, home: { x: 0, z: -3.5, h: 0 }, ensemble: 1, ensPos: [[0.05, 3.5]], warmup: 4, duration: 14, w5: 'avoid',
+  events: [go(4.5, 'comeBack', null, 1), go(5, 'walkTo', { x: 0, z: 3.5 }), go(5, 'walkTo', { x: 0, z: -3.5 }, 1)] });
+S.push({ name: 'w5 past the join figure', world: SQ, home: { x: 0, z: -3.5, h: 0 }, participant: { x: 0, z: 0 }, warmup: 4, duration: 12, w5: 'avoid', events: [go(5, 'walkTo', { x: 0, z: 3.5 })] });
+S.push({ name: 'w5 obstacles', world: ROOM2, home: { x: -4, z: 0, h: Math.PI / 2 }, warmup: 4, duration: 26, w5: 'path',
+  events: [go(5, 'walkTo', { x: -1.7, z: 0 }), go(11, 'walkTo', { x: 4, z: 1.6 }), go(20, 'walkTo', { x: 9, z: 9 })] });
+S.push({ name: 'w5 come back', world: SQ, home: { x: 0, z: 0, h: 0 }, warmup: 4, duration: 22, w5: 'path', events: [go(5, 'walkTo', { x: 2, z: 3 }), go(12, 'comeBack', null)] });
+const QW = ['float', 'lunas', 'lena', 'snake', 'balls', 'curves', 'shake', 'quake', 'boil', 'groove', 'silly', 'explosive', 'collapse', 'melt', 'tashi', 'ashi', 'grab', 'forces', 'dolfi', 'hotfloor', 'countdown', 'thick', 'time', 'biba', 'flesh', 'oba', 'rope', 'engines', 'weight', 'space', 'soft'];
+S.push({ name: 'w5 square', ...square() });
+for (const id of QW) S.push({ name: `w5 square+${id}`, ...square({ layers: { [id]: 0.7 }, w5: 'word', ref: 'w5 square' }) });
+S.push({ name: 'w5 square impulses', ...square({ w5: 'square', events: [8.5, 11, 13.5, 16, 18.5].map((t, i) => ({ t, impulse: { bone: ['hand_L', 'head', 'foot_R', 'spine03', 'upperarm_R'][i] } })) }) });
+S.push({ name: 'w5 square reseed', ...square({ events: [go(10, 'setSeed', 21), go(14, 'setSeed', 22), go(18, 'setSeed', 7)] }) });
+S.push({ name: 'w5 square dials', ...square({ layers: { float: 0.6, snake: 0.5 }, events: [{ t: 10, dials: { size: 1.6 } }, { t: 14, dials: { tempo: 1.5 } }, { t: 18, dials: { level: -1 } }, { t: 22, dials: { size: 1, tempo: 1, level: 0 } }] }) });
+S.push({ name: 'w5 square big dt', ...square({ bigDtAt: 12 }) });
+S.push({ name: 'w5 strut square', ...square({ events: [go(6.5, 'setGait', 'strut')] }) });
+S.push({ name: 'w5 run square', ...square({ events: [go(6.5, 'setGait', 'run')] }) });
+
 const PLOTS = [
   ['snake@0.8', 'kymo', { span: 20 }], ['snake+float', 'kymo', { span: 20 }], ['lena', 'kymo', { span: 20 }], ['idle', 'kymo', { span: 20 }],
   ['trans lena>snake', 'kymo', { from: 6, span: 30 }],
@@ -84,6 +131,7 @@ const results = {};
 const t0 = Date.now();
 for (const spec of S) {
   if (ONLY && !ONLY.split(',').includes(spec.name)) continue;
+  if (MATCH && !spec.name.includes(MATCH)) continue;
   if (spec.ablation && !info.ablation) continue;
   try { results[spec.name] = await page.evaluate(s => window.runScenario(s), spec); process.stdout.write('.'); }
   catch (e) { results[spec.name] = { error: e.message }; process.stdout.write('x'); }
@@ -221,6 +269,43 @@ function markdown(o, base) {
     }
     if (c.deterministicAll) L.push('', `Determinism (repeat runs, same hash): ${Object.entries(c.deterministicAll).map(([k, v]) => `${k} ${v}`).join(', ')}.`);
     const er = S.filter(x => x.ensemble && R[x.name] && R[x.name].perf); if (er.length) L.push('', `Ensemble cost (headless Chromium, ${R[er[0].name].perf.performers} performers): ${R[er[0].name].perf.msPerFrame} ms per frame, ${R[er[0].name].perf.msPerPerformer} ms per performer; single performer idle: ${R.idle?.perf?.msPerPerformer ?? '-'} ms.`);
+  }
+  // ---- wave 5: travel (walk, strut, run) with words layered on top
+  const W5 = S.filter(x => x.w5 && R[x.name] && !R[x.name].error);
+  if (W5.length) {
+    const TGT = { walk: 1.1, strut: 1.0, run: 2.4 };
+    L.push('', '## Wave 5: travel', '', 'Slide: horizontal drift of a heel, ball or toe tip while it stays within 8 mm of the floor, per contact, while traveling (p99 / max over contacts). Speed: mean pelvis speed over cruise frames (moving, no turn, no start or stop) against the style target. Bob: pelvis height range over cruise (p98 - p2). Flight: share of cruise frames with both feet off the floor. Wall and box margins: closest pelvis distance beyond the 0.45 m wall and 0.35 m box limits (negative = inside the limit); pen: deepest tracked joint or foot point inside a wall or box. Performers: closest pelvis to pelvis distance. Heading: fastest turn of the reported heading. COM: share of moving frames with the centre of mass over the hull of both feet (3 cm tolerance). Reach drop: largest pelvis drop the rig needed to reach a foot during the gait\'s own steps. Pass: NaN 0, slide max under 10 mm, margins and pen at or above 0, performers 0.7 m or more, flight present for run and absent for walk and strut, arrival within 0.3 m, heading continuous.', '');
+    L.push('| scenario | speed m/s (target) | cadence | slide p99/max mm | bob mm | flight | wall / box margin mm | pen mm | performers m | heading max deg/s | COM over feet | reach drop mm | upper / leg snaps/min | leg jerk p99 | arrive m | NaN | pass |', '|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|');
+    let nPass = 0;
+    for (const x of W5) {
+      const r = R[x.name], t = r.travel || {}, gaitName = x.gait || (x.name.includes('run') ? 'run' : x.name.includes('strut') ? 'strut' : 'walk');
+      const moving = (t.movingS || 0) > 1, isRun = gaitName === 'run';
+      const fails = [];
+      if (r.nan) fails.push('NaN');
+      if (moving && t.slideMaxMm > 10) fails.push('slide');
+      if (t.wallMarginMinMm != null && t.wallMarginMinMm < 0) fails.push('wall');
+      if (t.obstacleMarginMinMm != null && t.obstacleMarginMinMm < 0) fails.push('box');
+      if (t.penetrationMm > 0) fails.push('pen');
+      if (t.minPerformerDist != null && t.minPerformerDist < 0.7) fails.push('performers');
+      if (moving && x.w5 === 'gait' && isRun && !(t.flightFrac > 0.03)) fails.push('no flight');
+      if (moving && !isRun && t.flightFracMoving > 0.005) fails.push('flight');
+      if (t.arriveErr != null && t.arriveErr > 0.3) fails.push('arrive');
+      if (moving && (t.headingMaxRateDeg > 200 || t.pelvisYawMaxStepDeg > 6)) fails.push('heading');
+      if (x.w5 === 'gait' && t.cruiseSpeed != null && Math.abs(t.cruiseSpeed / TGT[gaitName] - 1) > 0.15 * (x.layers && Object.keys(x.layers).length ? 1.5 : 1)) fails.push('speed');
+      if (x.sameAs) { const ref = R[x.sameAs]; if (!ref || ref.hash !== r.hash) fails.push('not identical to ' + x.sameAs); }
+      if (!fails.length) nPass++;
+      const sp = t.cruiseSpeed == null ? '-' : `${f(t.cruiseSpeed, 2)}${x.w5 === 'gait' ? ` (${TGT[gaitName]})` : ''}`;
+      L.push(`| ${x.name} | ${sp} | ${f(t.cadence, 0)} | ${f(t.slideP99Mm)} / ${f(t.slideMaxMm)} | ${f(t.bobMm, 0)} | ${f(t.flightFrac, 3)} | ${f(t.wallMarginMinMm, 0)} / ${f(t.obstacleMarginMinMm, 0)} | ${f(t.penetrationMm, 0)} | ${f(t.minPerformerDist, 2)} | ${f(t.headingMaxRateDeg, 0)} | ${f(t.comBetweenFeet, 2)} | ${f(t.reachDropMaxMm, 0)} | ${f(r.smooth.upperSnapsPerMin)} / ${f(r.smooth.legSnapsPerMin)} | ${f(t.jerkP99k && t.jerkP99k.legs, 0)} | ${f(t.arriveErr, 2)} | ${r.nan} | ${fails.length ? fails.join(', ') : 'yes'} |`);
+    }
+    L.push('', `Wave 5 scenarios passing: ${nPass} of ${W5.length}.`);
+    const reps = S.filter(x => x.repeatOf && x.repeatOf.startsWith('w5') && R[x.name] && R[x.repeatOf]);
+    if (reps.length) L.push('', `Determinism with a command timeline (repeat runs, same hash): ${reps.map(x => `${x.repeatOf} ${R[x.name].hash === R[x.repeatOf].hash}`).join(', ')}.`);
+    if (B) {
+      const old = Object.keys(B).filter(k => !k.startsWith('w5 ') && R[k] && !R[k].error && B[k].hash != null);
+      const diff = old.filter(k => B[k].hash !== R[k].hash);
+      L.push('', `Older scenarios against ${CMP}: ${old.length - diff.length} of ${old.length} bit-identical (same hash)${diff.length ? '; different: ' + diff.join(', ') : ''}.`);
+    }
+    const cw = R['w5 class wander']; if (cw && cw.perf) L.push('', `Class of ${cw.perf.performers} traveling (headless Chromium): ${cw.perf.msPerFrame} ms per frame, ${cw.perf.msPerPerformer} ms per performer.`);
   }
   return L.join('\n') + '\n';
 }

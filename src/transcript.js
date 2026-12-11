@@ -164,6 +164,32 @@ function spoken(text, introduces) {
   return clamp(words / 2.4 + 3, 4, 16) + (introduces ? 10 : 0);
 }
 
+// Travel cues: teachers often send the room walking ("Start walking in the space"). A gait verb counts only as an
+// instruction to the whole body: an imperative, or a verb aimed at the room. "Let the shake run up the spine" stays a word.
+const GAIT_OF = { walk: 'walk', walking: 'walk', run: 'run', running: 'run', jog: 'run', jogging: 'run', strut: 'strut', strutting: 'strut' };
+const GAIT_VERB = '(walk|walking|run|running|jog|jogging|strut|strutting)';
+const INSIDE = String.raw`(?!\s+(?:up|down|along|through|into|inside|across|over)\s+(?:the|your)\s+(?:body|spine|arms?|legs?|flesh|bones?|skin|back|neck|pelvis|torso|chest|head))`;
+const GAIT_CUES = [
+  new RegExp(String.raw`(?:^|[.!?;:]\s+)` + GAIT_VERB + String.raw`\b` + INSIDE),
+  new RegExp(String.raw`\b(?:start|begin|keep|now|and|let'?s|go|everybody|everyone|you can)\s+` + GAIT_VERB + String.raw`\b` + INSIDE),
+  new RegExp(GAIT_VERB + String.raw`\s+(?:in|through|around|across|into)\s+(?:the\s+)?(?:space|room|studio|floor)\b`),
+];
+const TRAVEL_STOP = /\b(?:stop (?:walking|running|jogging|strutting|travel(?:l)?ing)|stand still|find (?:a|your) (?:spot|place)|stay (?:on|in) (?:one|your|a) (?:spot|place))\b/;
+const TRAVEL_HOME = /\b(?:come|go|walk) back to (?:your|the) (?:spot|place|start)\b/;
+const TRAVEL_NEG = /\b(?:don'?t|do not|no|never|without|not)\s+$/;
+function travelCue(lower) {
+  if (TRAVEL_HOME.test(lower)) return { home: true };
+  if (TRAVEL_STOP.test(lower)) return { stop: true };
+  let best = null;
+  for (const re of GAIT_CUES) {
+    const m = re.exec(lower);
+    if (!m || TRAVEL_NEG.test(lower.slice(Math.max(0, m.index - 12), m.index + (m[0].length - m[0].trimStart().length)))) continue;
+    if (!best || m.index > best.index) best = { index: m.index, gait: GAIT_OF[m[1]] };
+  }
+  return best ? { gait: best.gait } : null;
+}
+
+export { travelCue };
 export function parseTranscript(text, vocab = []) {
   const ids = vocab.map((v) => v.id).filter((id) => ALIASES[id]);
   const kindOf = Object.fromEntries(vocab.map((v) => [v.id, v.kind]));
@@ -226,6 +252,8 @@ export function parseTranscript(text, vocab = []) {
       active.delete(old); release.push(old); words.push({ id: old, action: 'release', auto: true });
     }
     const step = { t: s.t, say: s.text, words };
+    const tc = travelCue(lower);
+    if (tc) step.travel = tc;
     if (Object.keys(set).length) step.set = set;
     if (release.length) step.release = release;
     steps.push(step);

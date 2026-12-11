@@ -48,6 +48,7 @@ export function partName(bone) {
 export function createExtras(c) {
   const { host, chrome, app, el, icon, svg, store, safe, toast, reduced, compact, bus } = c;
   const x = {};
+  const touch0 = host.classList.contains('is-touch');
   const R = app.replay || {};
   const locations = () => (Array.isArray(app.locations) ? app.locations : []);
   const lookOf = (id) => PLACE_LOOK[id] || { tone: app.tone || 'light', veil: app.tone === 'dark' ? '#09090a' : '#e8e7e2' };
@@ -85,7 +86,7 @@ export function createExtras(c) {
   const placeName = el('span', { class: 'place-name' });
   const placeBtn = el('button', {
     class: 'btn-top btn-place', type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': 'false', 'aria-label': 'Place',
-    'data-tip': 'Choose the place, the light and how many dancers. N goes to the next place.', onclick: () => c.togglePanel('places'),
+    'data-tip': 'Choose the place, the light, how many dancers and how they travel. N goes to the next place.', onclick: () => c.togglePanel('places'),
   }, icon('place'), placeName);
   x.placeBtn = placeBtn;
 
@@ -114,7 +115,51 @@ export function createExtras(c) {
     for (const b of classBtns) { const on = Number(b.dataset.value) === n; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
   }
 
-  const placePop = el('div', { class: 'pop places', role: 'dialog', 'aria-label': 'Place, light and dancers', tabindex: '-1' },
+  // ---- travel: gait chips, wander, come back ------------------------------------------------------
+  const GAITS = [['walk', 'Walk'], ['strut', 'Strut'], ['run', 'Run']];
+  const gaitBtns = GAITS.map(([id, label]) => {
+    const b = el('button', { class: 'seg-btn', type: 'button', role: 'radio', 'aria-checked': 'false', 'data-tip': `${label}: the way the dancer travels. G goes to the next gait.`, onclick: () => x.setGait(id) }, label);
+    b.dataset.value = id;
+    return b;
+  });
+  const gaitSeg = el('div', { class: 'seg gait-seg', role: 'radiogroup', 'aria-label': 'Gait' }, gaitBtns);
+  const wanderSwitch = el('button', { class: 'switch', type: 'button', role: 'switch', 'aria-checked': 'false', 'aria-label': 'Wander', 'data-tip': 'Let the dancer choose where to go. X does the same.', onclick: () => x.toggleWander(true) }, el('span', { class: 'switch-knob' }));
+  const comeBackBtn = el('button', { class: 'btn btn-line btn-comeback', type: 'button', 'data-tip': 'Walk back to the starting spot and face front.', onclick: () => safe(() => app.comeBack?.()) }, 'Come back');
+  const travelHint = el('p', { class: 'set-desc travel-hint', text: touch0 ? 'Tap the floor to send the dancer.' : 'Click the floor to send the dancer. W A S D or arrows to steer, Shift to run.' });
+  const travelState = el('span', { class: 'set-val travel-state' });
+  const travelGroup = el('div', { class: 'set-group travel-group', role: 'group', 'aria-label': 'Travel' },
+    el('div', { class: 'set-line' }, el('span', { class: 'eyebrow', text: 'Travel' }), travelState),
+    gaitSeg,
+    el('div', { class: 'travel-row' }, el('span', { class: 'set-title', text: 'Wander' }), wanderSwitch, comeBackBtn),
+    travelHint);
+  x.travelGroup = travelGroup;
+  const gaitNow = () => (GAITS.some((g) => g[0] === app.gait) ? app.gait : 'walk');
+  const gaitLabel = (id) => (GAITS.find((g) => g[0] === id) || GAITS[0])[1];
+  function syncTravel(t) {
+    const g = GAITS.some((q) => q[0] === t?.gait) ? t.gait : gaitNow();
+    for (const b of gaitBtns) { const on = b.dataset.value === g; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
+    const w = t && 'wander' in t ? !!t.wander : !!app.wander;
+    wanderSwitch.classList.toggle('is-on', w); wanderSwitch.setAttribute('aria-checked', w ? 'true' : 'false');
+    const mode = t?.mode || safe(() => app.travel?.()?.mode) || 'idle';
+    const moving = t && 'moving' in t ? !!t.moving : mode !== 'idle';
+    travelState.textContent = moving ? (mode === 'wander' ? 'Wandering' : mode === 'steer' ? 'Steering' : 'Walking there') : 'Standing';
+    travelGroup.classList.toggle('is-moving', moving);
+  }
+  x.setGait = (id) => { safe(() => app.setGait?.(id)); syncTravel({ gait: id }); };
+  x.nextGait = () => {
+    const i = GAITS.findIndex((g) => g[0] === gaitNow());
+    const id = GAITS[(i + 1) % GAITS.length][0];
+    x.setGait(id);
+    toast(gaitLabel(id), 1200);
+  };
+  x.toggleWander = (quiet) => {
+    const on = !app.wander;
+    safe(() => app.setWander?.(on));
+    syncTravel({ gait: gaitNow(), wander: on });
+    if (!quiet) toast(on ? 'Wander on' : 'Wander off', 1200);
+  };
+
+  const placePop = el('div', { class: 'pop places', role: 'dialog', 'aria-label': 'Place, light, dancers and travel', tabindex: '-1' },
     el('div', { class: 'sheet-grip', 'aria-hidden': 'true' }),
     el('div', { class: 'pop-head' }, el('p', { class: 'eyebrow ink', text: 'Place' }),
       el('button', { class: 'btn-icon', type: 'button', 'aria-label': 'Close', 'data-tip': 'Close. Esc also works.', onclick: () => c.closePanels() }, icon('close'))),
@@ -123,7 +168,8 @@ export function createExtras(c) {
     el('div', { class: 'set-group' },
       el('div', { class: 'set-line' }, el('span', { class: 'eyebrow', text: 'Dancers', 'data-tip': KAGAMI_TIP }), el('span', { class: 'set-val', text: 'Each is its own take' })),
       classSeg,
-      el('p', { class: 'set-desc', text: 'Kagami, the mirror: in class you catch the teacher’s quality, each body in its own way.' })));
+      el('p', { class: 'set-desc', text: 'Kagami, the mirror: in class you catch the teacher’s quality, each body in its own way.' })),
+    travelGroup);
   x.placePop = placePop;
 
   function renderCards() {
@@ -356,7 +402,7 @@ export function createExtras(c) {
 
   // ---- touch the dancer: one-time hint and a caption naming the part ------------------------------
   const touch = host.classList.contains('is-touch');
-  const touchHint = el('div', { class: 'hint hint-touch', role: 'status', 'aria-live': 'polite', text: touch ? 'Tap the dancer to start a movement there.' : 'Click the dancer to start a movement there. Double-click to follow that part.' });
+  const touchHint = el('div', { class: 'hint hint-touch', role: 'status', 'aria-live': 'polite', text: touch ? 'Tap the dancer to start a movement there. Tap the floor to walk there.' : 'Click the dancer to start a movement there. Click the floor to walk there.' });
   const cap = el('div', { class: 'touch-cap', role: 'status', 'aria-live': 'polite' });
   host.append(touchHint, cap);
   let hintT = 0, capT = 0, hintShown = false;
@@ -384,6 +430,8 @@ export function createExtras(c) {
   safe(() => app.on('dials', (d) => syncDials(d)));
   safe(() => app.on('ensemble', () => syncClass()));
   safe(() => app.on('echoes', () => syncEchoes(true)));
+  safe(() => app.on('travel', (t) => syncTravel(t)));
+  syncTravel();
   syncPlace();
   syncClass();
   syncEchoes(true);

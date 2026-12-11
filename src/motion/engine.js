@@ -12,6 +12,7 @@ import { createShapeState, updateShapes, spreadSpine, createArmState, updateArms
 import { Q, QUALITY_ORDER, baseLayer } from './qualities.js';
 import { NN, NI, KIND, SIDE, DISTAL, DIST, NODE_BONE, nodeOfBone, nodeApply, pulse } from './travel.js';
 import { BONE_INDEX, BONE_BY_NAME, BONES } from '../skeleton.js';
+import { createGait } from './gait.js';
 
 const TAU = Math.PI * 2, D2R = Math.PI / 180, R2D = 180 / Math.PI;
 const T3 = (i, k) => TR + 3 * i + k;
@@ -136,6 +137,7 @@ export function createEngine(THREE, { vocab } = {}) {
   const dials = { size: 1, tempo: 1, level: 0 };
   const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _q = new THREE.Quaternion();
   const prefs = {}, armPrefs = {};
+  const gait = createGait({ performers }); // wave 5: travel through the room
   for (const id of QUALITY_ORDER) { prefs[id] = Q[id].shapes || {}; armPrefs[id] = Q[id].armPrefs || {}; }
 
   function attackOf(id) { const a = Q[id] && Q[id].attack; return typeof a === 'number' ? a : 1.8; }
@@ -192,12 +194,12 @@ export function createEngine(THREE, { vocab } = {}) {
     rig.setupPerformer(P, figure);
     P.glowPush = makeGlowPush(P);
     for (const l of layers.values()) P.lay.set(l.id, { id: l.id, tgt: l.target, val: l.value, from: l.value, t: 0, dur: 1 });
-    performers.set(P.id, P);
+    performers.set(P.id, P); gait.dirty();
     // settle into the stance immediately (so the first frame is already a living body)
     poseOne(P, 1 / 60);
     return P.id;
   }
-  function removePerformer(id) { performers.delete(id); }
+  function removePerformer(id) { performers.delete(id); gait.dirty(); }
   // A new take: future random choices (postures, steps, timings, limb and shape preferences) come from a new seed.
   // Noise offsets, oscillator rates and the current pose stay, so nothing jumps; the change shows as new choices.
   function setSeed(id, seed) {
@@ -206,6 +208,7 @@ export function createEngine(THREE, { vocab } = {}) {
     const r = P.rng(); P.prefLimb = r < 0.38 ? 0 : r < 0.76 ? 1 : r < 0.88 ? 2 : 3;
     P.bias = ['upright', 'low', 'high', 'open'][Math.floor(P.rng() * 4)];
     P.shakeVariant = ['patFront', 'halfFold', 'toesArmUp', 'armsOut'][Math.floor(P.rng() * 4)];
+    gait.reseed(P, seed); // position and heading stay; only the wander choices change
   }
 
   // ------------------------------------------------------------------ layers
@@ -309,7 +312,8 @@ export function createEngine(THREE, { vocab } = {}) {
       if (on) {
         P.figure.object3d && P.figure.object3d.updateWorldMatrix && P.figure.object3d.updateWorldMatrix(true, false);
         _v.copy(target); if (P.figure.object3d) P.figure.object3d.worldToLocal(_v);
-        U.tx = _v.x; U.ty = _v.y; U.tz = _v.z;
+        U.tx = _v.x; U.ty = _v.y; U.tz = _v.z; U.lx = _v.x; U.ly = _v.y; U.lz = _v.z;
+        if (P.gt) gait.localToBody(P, _v), U.tx = _v.x, U.tz = _v.z; // a traveled body: the point in its own frame
         if (!U.on && U.w < 0.02) { // start the smoothed point at the hand so the pull begins where the hand is
           const h = P.wp[BONE_INDEX['hand' + (s ? '_R' : '_L')]]; U.x = h.x; U.y = h.y; U.z = h.z;
         }
@@ -496,6 +500,7 @@ export function createEngine(THREE, { vocab } = {}) {
     // user threads (smoothed, soft lag) merged with the forces quality
     for (let s = 0; s < 2; s++) {
       const U = P.userThr[s];
+      if (U.on && P.gt && P.gt.moved) { _v.set(U.lx, U.ly, U.lz); gait.localToBody(P, _v); U.tx = _v.x; U.ty = _v.y; U.tz = _v.z; }
       const target = U.on ? U.str : 0;
       const rate = U.on ? 2.2 : 1.6;
       U.w += (target - U.w) * Math.min(1, P.dt * rate * (U.on ? 1 : 1.4));
@@ -790,6 +795,7 @@ export function createEngine(THREE, { vocab } = {}) {
     let tx = G.x, ty = G.y, tz = G.z;
     if (G.mode === 1) { const h = P.wp[BONE_INDEX[G.hand ? 'hand_R' : 'hand_L']]; tx = h.x; ty = h.y; tz = h.z; }
     else if (G.mode === 3 && others) { tx = others.x; ty = others.y; tz = others.z; }
+    if (P.gt) { const la = gait.lookAhead(P); if (la.w > 0) { tx += (la.x - tx) * la.w; ty += (la.y - ty) * la.w; tz += (la.z - tz) * la.w; } } // traveling: eyes ahead along the way
     const Lk = P.imp.look; // an impulse: the eyes go to where it started
     if (Lk.w > 0) { const b = P.wp[Lk.bi]; tx += (b.x - tx) * Lk.w; ty += (b.y - ty) * Lk.w; tz += (b.z - tz) * Lk.w; }
     _v.set(tx - head.x, ty - head.y - 0.08, tz - head.z).applyQuaternion(_q.copy(chestQ).invert());
@@ -1039,7 +1045,10 @@ export function createEngine(THREE, { vocab } = {}) {
       P.lv[pl.id] = pl.val;
     }
     P.floatBoost = Math.max(0, P.floatBoost - dt / 6);
+    const gt = P.gt;
+    if (gt) gait.begin(P, dt);
     computeMods(P);
+    if (gt && gt.act) gait.mods(P);
     const M = P.mods;
     P.dts = dt * P.tempo * M.slowScale * P.dtp; P.dtf = dt * P.tempo * M.fastScale * P.dtp;
     const sz = P.dsz * (P.indSize || 1), shSz = sz === 1 ? 1 : 1 + 0.5 * (sz - 1);
@@ -1105,7 +1114,9 @@ export function createEngine(THREE, { vocab } = {}) {
     for (const id of QUALITY_ORDER) { const q = Q[id], v = P.lv[id] || 0; if (q.post && v > 0.001) q.post(P, v); }
     if (P.dlv !== 0 || P.lvRel) levelPass(P);
     impulses(P);
+    if (gt && gt.act) gait.preStance(P);
     stance(P);
+    if (gt && gt.act) gait.postStance(P);
     trunkChain(P);
     impulsesTrunk(P);
     gaze(P, others);
@@ -1117,8 +1128,11 @@ export function createEngine(THREE, { vocab } = {}) {
       if (!(v === v) || Math.abs(v) > 1e4) { X[c] = BASE[c]; P.V[c] = 0; v = BASE[c]; P.nanCount = (P.nanCount || 0) + 1; } // never let a bad value through
       C[c] = v;
     }
+    if (gt && gt.act) gait.post(P);
     feetOut(P);
+    if (gt) gait.feet(P);
     rig.applyPose(P, C, P.st);
+    if (gt) gait.root(P);
     measure(P);
   }
 
@@ -1141,12 +1155,14 @@ export function createEngine(THREE, { vocab } = {}) {
       let others = null;
       if (P.role === 'ensemble' && solo && solo !== P && solo.figure.object3d && P.figure.object3d && solo.wp) {
         solo.figure.object3d.updateWorldMatrix?.(true, false); P.figure.object3d.updateWorldMatrix?.(true, false);
-        _v2.copy(solo.wp[BONE_INDEX.head]); solo.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2);
+        _v2.copy(solo.wp[BONE_INDEX.head]); if (solo.gt) gait.bodyToLocal(solo, _v2);
+        solo.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2); if (P.gt) gait.localToBody(P, _v2);
         others = _v2;
       } else for (const O of performers.values()) {
         if (O === P || !O.figure.object3d || !P.figure.object3d) continue;
         O.figure.object3d.updateWorldMatrix?.(true, false); P.figure.object3d.updateWorldMatrix?.(true, false);
-        _v2.set(0, 1.6, 0); O.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2);
+        _v2.set(0, 1.6, 0); if (O.gt) gait.bodyToLocal(O, _v2);
+        O.figure.object3d.localToWorld(_v2); P.figure.object3d.worldToLocal(_v2); if (P.gt) gait.localToBody(P, _v2);
         others = _v2; break;
       }
       poseOne(P, dt, others);
@@ -1199,12 +1215,27 @@ export function createEngine(THREE, { vocab } = {}) {
 
   function on(ev, cb) { (listeners[ev] ||= []).push(cb); return () => { const a = listeners[ev]; const i = a.indexOf(cb); if (i >= 0) a.splice(i, 1); }; }
 
+  // ------------------------------------------------------------------ travel (wave 5)
+  function pick(id) {
+    if (id === 'all') { const out = []; for (const P of performers.values()) if (P.role !== 'participant') out.push(P); return out; }
+    const P = performers.get(id); return P ? [P] : [];
+  }
+  function setWorld(spec) { gait.setWorld(spec || {}); }
+  function resetTravel(id) { for (const P of pick(id)) gait.reset(P); }
+  function setGait(id, name) { let ok = false; for (const P of pick(id)) ok = gait.setGait(P, name) || ok; return ok; }
+  function walkTo(id, target) { const P = performers.get(id); return P ? gait.walkTo(P, target) : null; }
+  function steer(id, dir) { const P = performers.get(id); if (P) gait.steer(P, dir); }
+  function setWander(id, on) { for (const P of pick(id)) gait.setWander(P, !!on); }
+  function comeBack(id) { for (const P of pick(id)) gait.comeBack(P); }
+  function getTravel(id) { const P = performers.get(id); return P ? gait.getTravel(P) : null; }
+
   // debug view for the harness (not part of the contract)
   function debug(performerId) {
     const P = performers.get(performerId); if (!P) return null;
-    return { comD: P.comD, gate: P.gate, com: P.com, balCorr: P.balCorr, fn: P.fn, fx: P.fx, fz: P.fz, crel: P.crel, C: P.C, T: P.T, arms: P.arms.map(a => a.name), zombieHits: P.zombieHits || 0, own: P.shape.own, feet: P.st.feet, plants: P.feet, ballW: P.ballW, heelW: P.heelW, airborne: P.airborne, stepping: P.stepping, shape: P.shape.name, shapeAmt: P.shapeAmt, peelGate: P.peelGate, reqPeel: P.reqPeel, collide: P.collide, reachDrop: P.reachDrop, lv: P.lv, bias: P.bias, tempo: P.tempo,
+    return { gait: gait.debug(P), comD: P.comD, gate: P.gate, com: P.com, balCorr: P.balCorr, fn: P.fn, fx: P.fx, fz: P.fz, crel: P.crel, C: P.C, T: P.T, arms: P.arms.map(a => a.name), zombieHits: P.zombieHits || 0, own: P.shape.own, feet: P.st.feet, plants: P.feet, ballW: P.ballW, heelW: P.heelW, airborne: P.airborne, stepping: P.stepping, shape: P.shape.name, shapeAmt: P.shapeAmt, peelGate: P.peelGate, reqPeel: P.reqPeel, collide: P.collide, reachDrop: P.reachDrop, lv: P.lv, bias: P.bias, tempo: P.tempo,
       dials: { size: P.dsz, tempo: P.dtp, level: P.dlv }, engW: P.engW, engNode: P.engNode, impActive: P.imp.active, role: P.role };
   }
 
-  return { addPerformer, removePerformer, setSeed, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, setDials, getDials, impulse, debug };
+  return { addPerformer, removePerformer, setSeed, setLayer, toggleLayer, releaseAll, getLayers, accent, getActivity, getGlowPoints, getFleshParams, update, on, setThread, setDials, getDials, impulse, debug,
+    setWorld, resetTravel, setGait, walkTo, steer, setWander, comeBack, getTravel };
 }

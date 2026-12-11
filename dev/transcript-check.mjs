@@ -39,5 +39,11 @@ run('new words', 'Find the oba.\nRope of the arms.\nFar-away engines.\nSense the
   expect(at(/Softer/).set.soft > 0.6, '"Softer" raises Soft');
   expect(at(/lena/).set.lena && !at(/lena/).set.engines, 'the engine in the belly is Lena');
 });
+run('travel', 'Start walking in the space. Keep the float.\nLet the shake run up the spine.\nNow run!\nKeep strutting, chest up.\nFind your spot. Stand still.\nCome back to your spot.', (r, at) => {
+  expect(at(/walking/).travel?.gait === 'walk' && at(/walking/).set?.float, 'walking in the space walks, and float still sets');
+  expect(!at(/shake run/).travel, 'a shake that runs up the spine stays a word');
+  expect(at(/Now run/).travel?.gait === 'run' && at(/strutting/).travel?.gait === 'strut', 'run and strut cues');
+  expect(at(/Stand still/).travel?.stop && at(/Come back/).travel?.home, 'stop and come back');
+});
 console.log(bad ? `\n${bad} failed` : '\nall checks pass');
 process.exit(bad ? 1 : 0);

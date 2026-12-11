@@ -170,6 +170,15 @@ export function createRig(THREE) {
     return a;
   }
 
+  // gait feet: ankle (root space) and orientation given directly; yaw then pitch (heel up > 0) then inversion, as footPose
+  function footDirect(P, s, F) {
+    q1.setFromAxisAngle(Y, F.yaw * D2R); q2.setFromAxisAngle(X, F.pitch * D2R); q3.setFromAxisAngle(Z, -SG[s] * F.inv * D2R);
+    P.footQ[s].copy(q1).multiply(q2).multiply(q3);
+    P.ankle[s].set(F.ax, F.ay, F.az);
+    P.airborne[s] = F.air;
+    return P.ankle[s];
+  }
+
   // two-bone IK for one leg; ankle target P.ankle[s], foot orientation P.footQ[s], knee pole P.pole[s]
   function legIK(P, s, toeFlexDeg) {
     const C = S[s], b = P.b, pel = BI.pelvis;
@@ -358,7 +367,8 @@ export function createRig(THREE) {
     // feet first (they constrain the pelvis height)
     for (let s = 0; s < 2; s++) {
       const F = st.feet[s]; P.liftNow[s] = F.lift;
-      footPose(P, s, F.bx, F.bz, F.yaw, F.peel, F.inv, F.lift, F.liftFwd, F.point);
+      if (F.direct === true) footDirect(P, s, F); // the gait places the ankle itself (heel and ball rockers, swing path)
+      else footPose(P, s, F.bx, F.bz, F.yaw, F.peel, F.inv, F.lift, F.liftFwd, F.point);
       const kn = (F.yaw + SG[s] * F.knee) * D2R;
       P.pole[s].set(Math.sin(kn), 0, Math.cos(kn));
     }
