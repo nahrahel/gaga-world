@@ -94,6 +94,8 @@ S.push({ name: 'w5 steer reversal', world: LONG, home: { x: 0, z: -3, h: 0 }, wa
   events: [go(5, 'steer', { x: 0, z: 1 }), go(9, 'steer', { x: 0, z: -1 }), go(13, 'steer', { x: 1, z: 0 }), go(16, 'steer', { x: 0, z: 1 }), go(19, 'steer', null)] });
 S.push({ name: 'w5 stop and start', world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 18, w5: 'steer',
   events: [go(5, 'steer', { x: 0, z: 1 }), go(8, 'steer', null), go(9, 'steer', { x: 0, z: 1 }), go(11.5, 'steer', null), go(14, 'steer', { x: 0, z: 0.5 }), go(17, 'steer', null)] });
+S.push({ name: 'w5 restart while settling', world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 16, w5: 'steer', layers: { lunas: 0.6 },
+  events: [go(5, 'steer', { x: 0, z: 1 }), go(7.5, 'steer', null), go(9.1, 'steer', { x: 1, z: 0 }), go(11, 'steer', null), go(12.9, 'steer', { x: 0, z: -1 }), go(15, 'steer', null)] });
 S.push({ name: 'w5 run stop', world: LONG, home: { x: 0, z: -7.5, h: 0 }, warmup: 4, duration: 12, w5: 'steer',
   events: [go(4.5, 'setGait', 'run'), go(5, 'steer', { x: 0, z: 1 }), go(9, 'steer', null)] });
 S.push({ name: 'w5 wander 60 s', world: ROOM2, home: { x: 0, z: -2.5, h: 0 }, warmup: 4, duration: 60, w5: 'wander', layers: { float: 0.4 }, events: [go(5, 'setWander', true)] });

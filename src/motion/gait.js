@@ -43,17 +43,18 @@ const STANCE_W = BASE[FYAW - 1], BALL_Z = B('toes_L').head[2]; // half stance wi
 // crosses it); mBall: ball ahead of the hip at midstance; sep: lateral room the swinging foot keeps from the planted one.
 const STY = {
   walk: { v0: 1.1, cad: 105, beta: 0.61, lat: 0.056, toe: 6, pc: -15, pto: 34, s1: 0.17, s2: 0.5, clr: 0.05, pop: 0.1, sep: 0.105, kMid: 21, kStr: 5,
-    swayK: 0.42, sway: 0, list: 4, prot: 4.5, thor: 3.5, arm: 16, armAz: 2, elb: 18, elbSw: 9, lean: 1.5, chest: 0, mBall: 0.045, wv: 4.2, rMin: 0.55, app: 0.25, run: 0, lag: 1, cpk: 0.4 },
+    swayK: 0.42, sway: 0, list: 4, prot: 4.5, thor: 3.5, arm: 16, armAz: 2, elb: 18, elbSw: 9, lean: 1.5, chest: 0, mBall: 0.045, wv: 5.2, rMin: 0.55, app: 0.25, run: 0, lag: 1, cpk: 0.4 },
   strut: { v0: 1.0, cad: 104, beta: 0.62, lat: -0.006, toe: 9, pc: -19, pto: 38, s1: 0.19, s2: 0.54, clr: 0.045, pop: 0.05, sep: 0.085, kMid: 12, kStr: 10,
-    swayK: 0, sway: 0.025, list: 7.5, prot: 7, thor: 2.5, arm: 18, armAz: 4, elb: 12, elbSw: 11, lean: -1.5, chest: 1, mBall: 0.05, wv: 4, rMin: 0.6, app: 0.22, run: 0, lag: 1, cpk: 0.4 },
+    swayK: 0, sway: 0.025, list: 7.5, prot: 7, thor: 2.5, arm: 18, armAz: 4, elb: 12, elbSw: 11, lean: -1.5, chest: 1, mBall: 0.05, wv: 5, rMin: 0.6, app: 0.22, run: 0, lag: 1, cpk: 0.4 },
   run: { v0: 2.4, cad: 165, beta: 0.37, lat: 0.036, toe: 4, pc: 5, pto: 46, s1: 0.28, s2: 0.42, clr: 0.13, pop: 0.35, sep: 0.09, kMid: 44, kStr: 22,
-    swayK: 0.3, sway: 0, list: 3, prot: 6, thor: 5.5, arm: 30, armAz: 9, elb: 84, elbSw: 13, lean: 8, chest: 0, mBall: 0.05, wv: 5, rMin: 1.1, app: 0.45, run: 1, lag: 1.5, cpk: 0.3 },
+    swayK: 0.3, sway: 0, list: 3, prot: 6, thor: 5.5, arm: 30, armAz: 9, elb: 84, elbSw: 13, lean: 8, chest: 0, mBall: 0.05, wv: 6, rMin: 1.1, app: 0.45, run: 1, lag: 1.5, cpk: 0.3 },
 };
 export const GAIT_NAMES = Object.keys(STY);
 const KEYS = Object.keys(STY.walk);
 const ST_OFF = 0, ST_PREP = 1, ST_GO = 2, ST_CLOSE = 3, ST_END = 4; // in this order (feet() compares)
 const F_ST = 0, F_SW = 1;
 const WALL = 0.45, OBS = 0.35, OBS_PLAN = 0.47, PERF = 0.7, ARRIVE = 0.25;
+const PIV_W = 3.1, PIV_CAD = 1.0, PIV_YAW = 1.4, PIV_OUT = 1.05; // turning on the spot: rad/s, cadence share, widest foot turn between steps (rad)
 const SAFE = 0.04; // the pelvis path keeps this much more room, so the pelvis with its sway stays outside the standoffs
 
 // quintic Hermite (position and velocity at both ends, zero acceleration) and cubic Hermite
@@ -194,7 +195,7 @@ export function createGait({ performers }) {
       d0x: 0, d0z: 0, f0: 0, tr0x: 0, tr0z: 0, tr0f: 0,
       mode: 'idle', tx: 0, tz: 0, hasT: false, sx: 0, sz: 0, sk: 0, faceH: null, wander: false, leg: false, pause: 0, blocked: 0, retry: 0, tries: 0, pending: false,
       path: new Float64Array(2 * (W.nn + 2)), pn: 0, pi: 0, rem: 0, hd: 0, sd: 0, want: false, faceOnly: false, pivoting: false, ndx: 0, ndz: 1,
-      fx: 0, fz: 0, fh: 0, closeAt: 0, fStop: 0, ax: 0, az: 0, cs: { T: 1, tau: 0, x: new Float64Array(6), z: new Float64Array(6) },
+      fx: 0, fz: 0, fh: 0, closeAt: 0, fStop: 0, ax: 0, az: 0, pv: 0, cs: { T: 1, tau: 0, x: new Float64Array(6), z: new Float64Array(6) },
       rngT: makeRng((P.seed || 1) * 15485863 + 3), wm: { speed: 1, cad: 1, drop: 0, bob: 1, light: 0, heavy: 0, hot: 0, groove: 0, app: 1, arms: 0 },
       feet: [0, 1].map(() => ({ st: F_ST, init: true, final: false, closing: false, armed: false, sig: 0, u: 0, ps: 0, phs: 0,
         bx: 0, bz: 0, yaw: 0, pc: 0, landPc: 0, tx: 0, tz: 0, tyaw: 0, rx: 0, rz: 0, ryaw: 0,
@@ -389,7 +390,37 @@ export function createGait({ performers }) {
     const first = p0 < p1 - 0.03 ? 0 : p1 < p0 - 0.03 ? 1 : (wrapA(G.hd - G.gh) >= 0 ? 0 : 1);
     G.beta = 0.64; G.ph = frac(G.sp.s2 * G.beta + 0.005 + 0.5 * first); // the first foot starts its heel rise, the other stands
     for (let s = 0; s < 2; s++) { const g = G.feet[s]; g.phs = frac(G.ph - 0.5 * s); g.sig = s === first ? g.phs / G.beta : 0; stancePose(G, s, g, 0); }
-    G.state = ST_GO; G.t = 0; G.moved = true; G.osc = 0; G.ax = G.az = 0;
+    G.state = ST_GO; G.t = 0; G.moved = true; G.osc = 0; G.ax = G.az = 0; G.pv = 0;
+  }
+  // a new command while the stop hands the body back: the feet still stand where the last step put them, so the
+  // gait takes them again from there (no settle and capture), the first foot starting its heel rise
+  function canResume(P, G) {
+    if (!G.moved || G.state !== ST_END || P.stepping) return false;
+    const c = Math.cos(G.h), sn = Math.sin(G.h);
+    for (let s = 0; s < 2; s++) {
+      const F = G.feet[s], f = P.feet[s], o = P.st.feet[s];
+      if (F.st !== F_ST || !F.final || o.lift > 0.002 || o.peel > 2) return false;
+      const bx = F.bx - G.ox, bz = F.bz - G.oz;
+      if (Math.hypot(bx * c - bz * sn - f.bx, bx * sn + bz * c - f.bz) > 0.012 || Math.abs(wrapA(F.yaw - G.h - f.yaw * D2R)) > 0.05) return false;
+    }
+    return true;
+  }
+  function resume(P, G) {
+    nav(P, G);
+    G.hd = G.gh + wrapA((G.want ? Math.atan2(G.ndx, G.ndz) : G.faceH != null ? G.faceH : G.gh) - G.gh);
+    if (!G.want && !(G.faceOnly && Math.abs(wrapA(G.hd - G.gh)) > 0.08)) { G.pending = false; return; } // the command went away
+    const dx = Math.sin(G.hd), dz = Math.cos(G.hd);
+    const p0 = (G.feet[0].bx - G.gx) * dx + (G.feet[0].bz - G.gz) * dz, p1 = (G.feet[1].bx - G.gx) * dx + (G.feet[1].bz - G.gz) * dz;
+    const first = p0 < p1 - 0.03 ? 0 : p1 < p0 - 0.03 ? 1 : (wrapA(G.hd - G.gh) >= 0 ? 0 : 1);
+    G.vx = G.vz = G.v = 0; G.om = 0; G.ax = G.az = 0; G.pv = 0;
+    for (const S of [G.sVx, G.sVz]) S.x1 = S.v1 = S.x2 = S.v2 = 0;
+    G.beta = 0.64; G.ph = frac(G.sp.s2 * G.beta + 0.005 + 0.5 * first);
+    for (let s = 0; s < 2; s++) {
+      const g = G.feet[s];
+      g.st = F_ST; g.init = true; g.final = false; g.closing = false; g.armed = true; g.u = 0; g.ps = 0; g.pc = 0;
+      g.phs = frac(G.ph - 0.5 * s); g.sig = s === first ? g.phs / G.beta : 0; stancePose(G, s, g, 0);
+    }
+    G.state = ST_GO; G.t = 0; G.pending = false;
   }
 
   // what the mode asks for: a direction (G.ndx, G.ndz), a speed G.sd, and whether to keep going (G.want)
@@ -542,7 +573,7 @@ export function createGait({ performers }) {
       let nx = lx; const nz = clamp(lz, -0.55, 0.4 + 0.75 * G.v / G.f);
       if (SG[s] * nx < mn) nx = SG[s] * mn;
       if (nx !== lx || nz !== lz) { tx = O.bx + nx * c + nz * sn; tz = O.bz - nx * sn + nz * c; }
-      const dy = wrapA(ty - O.yaw); if (Math.abs(dy) > 1.05) ty = O.yaw + Math.sign(dy) * 1.05;
+      const dy = wrapA(ty - O.yaw), ym = 1.05 + (PIV_YAW - 1.05) * G.pv; if (Math.abs(dy) > ym) ty = O.yaw + Math.sign(dy) * ym;
     }
     F.rx = tx; F.rz = tz; F.ryaw = ty;
   }
@@ -689,7 +720,8 @@ export function createGait({ performers }) {
     }
     G.act = true;
     // ramps: the feet words yield first; the upper body hands over during the first steps
-    const yT = G.state === ST_END ? 0 : 1, wT = active(G) ? 1 : 0;
+    const back = G.state === ST_END && G.pending && canResume(P, G);
+    const yT = G.state === ST_END && !back ? 0 : 1, wT = active(G) ? 1 : 0;
     if (dt > 0) {
       G.y += (yT - G.y) * (1 - Math.exp(-dt / (yT > G.y ? 0.08 : 0.25)));
       G.w += (wT - G.w) * (1 - Math.exp(-dt / (wT > G.w ? 0.2 : 0.22)));
@@ -702,6 +734,7 @@ export function createGait({ performers }) {
       if (!G.want && !(G.faceOnly && Math.abs(wrapA(G.hd - G.h)) > 0.08)) { G.state = ST_END; G.t = 0; frame(G); return; }
       if ((settled && G.y > 0.97) || G.t > 1.2) capture(P, G); else { frame(G); return; }
     }
+    if (back && G.y > 0.97) resume(P, G);
     if (G.state === ST_END) {
       if (G.w <= 0 && G.y <= 0) { G.state = ST_OFF; G.act = false; G.retry = G.mode === 'goto' && G.faceH != null ? 0.3 : 1.2; }
       frame(G); syncPlants(P, G); return;
@@ -718,8 +751,9 @@ export function createGait({ performers }) {
       else G.blocked = 0;
     }
     // heading: rate limited (paths curve); a target far behind turns in place first
-    G.pivoting = G.state === ST_GO && (Math.abs(err) > 1.75 || (G.pivoting && Math.abs(err) > 0.75) || (!G.want && G.faceOnly));
-    const wmax = Math.min(2.3, Math.max(0.6, G.v) / sp.rMin + (G.v < 0.3 ? 1.2 : 0));
+    G.pivoting = G.state === ST_GO && (Math.abs(err) > 1.75 || (G.pivoting && Math.abs(err) > PIV_OUT) || (!G.want && G.faceOnly));
+    if (dt > 0) G.pv += ((G.pivoting ? 1 : 0) - G.pv) * (1 - Math.exp(-dt / 0.12));
+    const wmax0 = Math.min(2.3, Math.max(0.6, G.v) / sp.rMin + (G.v < 0.3 ? 1.2 : 0)), wmax = wmax0 + (PIV_W - wmax0) * G.pv;
     const omT = clamp(3.2 * err, -wmax, wmax);
     if (dt > 0) G.om += (omT - G.om) * (1 - Math.exp(-dt / 0.13));
     // body velocity: smoothed in two stages while going (no kick in the acceleration); a minimum-jerk path to the
@@ -747,7 +781,7 @@ export function createGait({ performers }) {
     G.av = clamp(G.v / G.v0e, 0, 1.2);
     // stride clock and duty factor
     G.beta = 0.64 + (sp.beta - 0.64) * smoothstep(0.15, 0.85, G.av);
-    G.f = sp.cad / 120 * G.wm.cad * Math.max(0.74, Math.sqrt(Math.min(1.15, G.av)));
+    G.f = sp.cad / 120 * G.wm.cad * Math.max(0.74 + (PIV_CAD - 0.74) * G.pv, Math.sqrt(Math.min(1.15, G.av)));
     if (G.state === ST_CLOSE) G.f = Math.max(G.f, G.fStop); // stopping keeps the cadence; the steps get shorter
     if (dt > 0) G.ph = frac(G.ph + G.f * dt);
     // feet: stance progress, toe off, swing, landing

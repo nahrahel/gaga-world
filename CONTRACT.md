@@ -210,4 +210,6 @@ Ownership: motion builder owns src/motion/* and dev/lab/*, dev/motion-lab.*; UI 
 - `getTravel` reports the root position and an unwrapped heading; `moving` is true while preparing the first step; `speed` is 0 until stepping.
 - `'all'` skips the participant, who counts as an obstacle only while visible. `resetTravel('all')` works; `setGait` returns a bool.
 - A blocked `walkTo` stops by the body in the way and gives up after 3 retries.
-- Starting takes about 0.3 s to settle, then the first toe off about 0.5 s later; turning around first is a pivot of about 1.5 s.
+- Starting takes about 0.3 s to settle, then the first toe off about 0.5 s later (0.3 m covered in about 1.2 s walking, 0.9 s running).
+- Turning on the spot (heading error over 100 deg) pivots at up to 3.1 rad/s with quicker steps (cadence floor 1.0) and feet up to 80 deg apart; the walk takes over below 60 deg. Turn around and cover 0.3 m: about 2.2 s walking, 1.8 s running.
+- A command that arrives while a stop hands the body back resumes from the planted feet in about 0.25 s (canResume/resume in gait.js); otherwise it waits for the handover and settles as before. Restart sideways after a stop: about 1.5 s to 0.3 m.
